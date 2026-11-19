@@ -1,0 +1,169 @@
+From 3934f3ecd48df210a0ecf0394260e2c3741f359c Mon Sep 17 00:00:00 2001
+From: WeiguangTWK <weiguangtwk@outlook.com>
+Date: Thu, 19 Nov 2026 17:32:44 +0800
+Subject: [PATCH] Neko LineageOS: [fix] health: Guard unavailable charging
+ control nodes
+
+Report only modes backed by selected nodes. Return unsupported when a
+node is missing, and handle missing nodes and failed reads in dump().
+
+Change-Id: I3765430129d7a63449330929d47d514afe62749a
+---
+ health/aidl/default/ChargingControl.cpp | 63 ++++++++++++++++++++-----
+ 1 file changed, 51 insertions(+), 12 deletions(-)
+
+diff --git a/health/aidl/default/ChargingControl.cpp b/health/aidl/default/ChargingControl.cpp
+index 6865376..31c20d0 100644
+--- a/health/aidl/default/ChargingControl.cpp
++++ b/health/aidl/default/ChargingControl.cpp
+@@ -10,6 +10,7 @@
+ #include <android-base/logging.h>
+ #include <android-base/strings.h>
+ #include <fstream>
++#include <unistd.h>
+ 
+ #define LOG_TAG "vendor.lineage.health-service.default"
+ 
+@@ -93,7 +94,7 @@ ChargingControl::ChargingControl()
+     mChargingDeadlineNode = &kChargingDeadlineNodes[0];
+ #else
+     while (!mChargingDeadlineNode) {
+-        for (const auto& node : kChargingDeadlineNodes) {
++            for (const auto& node : kChargingDeadlineNodes) {
+             for (int retries = 0; retries < OPEN_RETRY_COUNT; retries++) {
+                 if (access(node.c_str(), R_OK | W_OK) == 0) {
+                     mChargingDeadlineNode = &node;
+@@ -115,7 +116,7 @@ ChargingControl::ChargingControl()
+     mChargingLimitNode = &kChargingLimitNodes[0];
+ #else
+     while (!mChargingLimitNode) {
+-        for (const auto& node : kChargingLimitNodes) {
++            for (const auto& node : kChargingLimitNodes) {
+             for (int retries = 0; retries < OPEN_RETRY_COUNT; retries++) {
+                 if (access(node.min_path.c_str(), R_OK | W_OK) == 0 &&
+                     access(node.max_path.c_str(), R_OK | W_OK) == 0) {
+@@ -137,6 +138,9 @@ ChargingControl::ChargingControl()
+ 
+ #ifdef HEALTH_CHARGING_CONTROL_SUPPORTS_TOGGLE
+ ndk::ScopedAStatus ChargingControl::getChargingEnabled(bool* _aidl_return) {
++    if (!mChargingEnabledNode) {
++        return ndk::ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
++    }
+     std::string content;
+     if (!android::base::ReadFileToString(mChargingEnabledNode->path, &content, true)) {
+         LOG(ERROR) << "Failed to read current charging enabled value";
+@@ -158,6 +162,9 @@ ndk::ScopedAStatus ChargingControl::getChargingEnabled(bool* _aidl_return) {
+ }
+ 
+ ndk::ScopedAStatus ChargingControl::setChargingEnabled(bool enabled) {
++    if (!mChargingEnabledNode) {
++        return ndk::ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
++    }
+     const auto& value =
+             enabled ? mChargingEnabledNode->value_true : mChargingEnabledNode->value_false;
+     if (!android::base::WriteStringToFile(value, mChargingEnabledNode->path, true)) {
+@@ -179,6 +186,9 @@ ndk::ScopedAStatus ChargingControl::setChargingEnabled(bool /* enabled */) {
+ 
+ #ifdef HEALTH_CHARGING_CONTROL_SUPPORTS_DEADLINE
+ ndk::ScopedAStatus ChargingControl::getChargingDeadline(int64_t* _aidl_return) {
++    if (!mChargingDeadlineNode) {
++        return ndk::ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
++    }
+     std::string content;
+     if (!android::base::ReadFileToString(*mChargingDeadlineNode, &content, true)) {
+         LOG(ERROR) << "Failed to read current charging deadline value";
+@@ -193,6 +203,9 @@ ndk::ScopedAStatus ChargingControl::getChargingDeadline(int64_t* _aidl_return) {
+ }
+ 
+ ndk::ScopedAStatus ChargingControl::setChargingDeadline(int64_t deadline) {
++    if (!mChargingDeadlineNode) {
++        return ndk::ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
++    }
+     std::string content = std::to_string(deadline);
+     if (!android::base::WriteStringToFile(content, *mChargingDeadlineNode, true)) {
+         LOG(ERROR) << "Failed to write to charging deadline node: " << strerror(errno);
+@@ -213,6 +226,9 @@ ndk::ScopedAStatus ChargingControl::setChargingDeadline(int64_t /* deadline */)
+ 
+ #ifdef HEALTH_CHARGING_CONTROL_SUPPORTS_LIMIT
+ ndk::ScopedAStatus ChargingControl::getChargingLimit(ChargingLimitInfo* _aidl_return) {
++    if (!mChargingLimitNode) {
++        return ndk::ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
++    }
+     std::string content;
+     if (!android::base::ReadFileToString(mChargingLimitNode->min_path, &content, true)) {
+         LOG(ERROR) << "Failed to read current charging limit min value";
+@@ -230,6 +246,9 @@ ndk::ScopedAStatus ChargingControl::getChargingLimit(ChargingLimitInfo* _aidl_re
+ }
+ 
+ ndk::ScopedAStatus ChargingControl::setChargingLimit(const ChargingLimitInfo& limit) {
++    if (!mChargingLimitNode) {
++        return ndk::ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
++    }
+     if (!android::base::WriteStringToFile(std::to_string(limit.max), mChargingLimitNode->max_path,
+                                           true)) {
+         LOG(ERROR) << "Failed to write to charging limit max node: " << strerror(errno);
+@@ -273,11 +292,21 @@ ndk::ScopedAStatus ChargingControl::getSupportedMode(int* _aidl_return) {
+     mode |= static_cast<int>(ChargingControlSupportedMode::LIMIT);
+ #endif
+ 
++    int available = 0;
+ #ifdef HEALTH_CHARGING_CONTROL_SUPPORTS_TOGGLE
+-    *_aidl_return = mChargingEnabledNode->supported_mode.value_or(mode);
+-#else
+-    *_aidl_return = mode;
++    if (mChargingEnabledNode) {
++        mode = mChargingEnabledNode->supported_mode.value_or(mode);
++        available |= static_cast<int>(ChargingControlSupportedMode::TOGGLE) |
++                     static_cast<int>(ChargingControlSupportedMode::BYPASS);
++    }
++#endif
++#ifdef HEALTH_CHARGING_CONTROL_SUPPORTS_DEADLINE
++    if (mChargingDeadlineNode) available |= static_cast<int>(ChargingControlSupportedMode::DEADLINE);
++#endif
++#ifdef HEALTH_CHARGING_CONTROL_SUPPORTS_LIMIT
++    if (mChargingLimitNode) available |= static_cast<int>(ChargingControlSupportedMode::LIMIT);
+ #endif
++    *_aidl_return = mode & available;
+ 
+     return ndk::ScopedAStatus::ok();
+ }
+@@ -287,19 +316,29 @@ binder_status_t ChargingControl::dump(int fd, const char** /* args */, uint32_t
+     getSupportedMode(&supportedMode);
+ 
+ #ifdef HEALTH_CHARGING_CONTROL_SUPPORTS_TOGGLE
+-    bool isChargingEnabled;
+-    getChargingEnabled(&isChargingEnabled);
+-    dprintf(fd, "Charging control node selected: %s\n", mChargingEnabledNode->path.c_str());
+-    dprintf(fd, "Charging enabled: %s\n", isChargingEnabled ? "true" : "false");
++    if (mChargingEnabledNode) {
++        bool isChargingEnabled = false;
++        dprintf(fd, "Charging control node selected: %s\n", mChargingEnabledNode->path.c_str());
++        if (getChargingEnabled(&isChargingEnabled).isOk())
++            dprintf(fd, "Charging enabled: %s\n", isChargingEnabled ? "true" : "false");
++        else
++            dprintf(fd, "Charging enabled: unavailable\n");
++    } else {
++        dprintf(fd, "Charging control node: unavailable\n");
++    }
+ #endif
+ 
+ #ifdef HEALTH_CHARGING_CONTROL_SUPPORTS_DEADLINE
+-    dprintf(fd, "Charging deadline node selected: %s\n", mChargingDeadlineNode->c_str());
++    dprintf(fd, "Charging deadline node selected: %s\n",
++            mChargingDeadlineNode ? mChargingDeadlineNode->c_str() : "unavailable");
+ #endif
+ 
+ #ifdef HEALTH_CHARGING_CONTROL_SUPPORTS_LIMIT
+-    dprintf(fd, "Charging limit node selected: %s %s\n", mChargingLimitNode->min_path.c_str(),
+-            mChargingLimitNode->max_path.c_str());
++    if (mChargingLimitNode)
++        dprintf(fd, "Charging limit node selected: %s %s\n", mChargingLimitNode->min_path.c_str(),
++                mChargingLimitNode->max_path.c_str());
++    else
++        dprintf(fd, "Charging limit nodes: unavailable\n");
+ #endif
+ 
+     dprintf(fd, "Charging control supported mode: %d\n", supportedMode);
+-- 
+2.43.0
+

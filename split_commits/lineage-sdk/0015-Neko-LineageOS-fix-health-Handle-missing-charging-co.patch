@@ -1,0 +1,206 @@
+From e6e22e4d0e65f682ae0e0fe68689a619e7186695 Mon Sep 17 00:00:00 2001
+From: WeiguangTWK <weiguangtwk@outlook.com>
+Date: Thu, 19 Nov 2026 17:36:37 +0800
+Subject: [PATCH] Neko LineageOS: [fix] health: Handle missing charging control
+ providers
+
+Treat charging control as unavailable when the HAL has no usable
+provider. Skip updates and reject settings changes in that state.
+Keep the current provider when a mode change is rejected.
+
+Change-Id: Id40d3729fc2cb851ca18a21eb493b04d4face5bd
+---
+ .../health/ChargingControlController.java     | 57 ++++++++++++++++---
+ 1 file changed, 49 insertions(+), 8 deletions(-)
+
+diff --git a/lineage/lib/main/java/org/lineageos/platform/internal/health/ChargingControlController.java b/lineage/lib/main/java/org/lineageos/platform/internal/health/ChargingControlController.java
+index 3ad11ac..9a1c988 100644
+--- a/lineage/lib/main/java/org/lineageos/platform/internal/health/ChargingControlController.java
++++ b/lineage/lib/main/java/org/lineageos/platform/internal/health/ChargingControlController.java
+@@ -117,14 +117,14 @@ public class ChargingControlController extends LineageHealthFeature {
+             } else if (mDeadline.isSupported()) {
+                 mCurrentProvider = mDeadline;
+             } else {
+-                Log.wtf(TAG, "No charging control provider is supported");
++                Log.w(TAG, "Charging control unavailable: no supported provider");
+             }
+         }
+     }
+ 
+     @Override
+     public boolean isSupported() {
+-        return mChargingControl != null;
++        return mChargingControl != null && mCurrentProvider != null;
+     }
+ 
+     public boolean isEnabled() {
+@@ -133,6 +133,9 @@ public class ChargingControlController extends LineageHealthFeature {
+     }
+ 
+     public boolean setEnabled(boolean enabled) {
++        if (!isSupported()) {
++            return false;
++        }
+         putBoolean(LineageSettings.System.CHARGING_CONTROL_ENABLED, enabled);
+         return true;
+     }
+@@ -148,18 +151,19 @@ public class ChargingControlController extends LineageHealthFeature {
+             return false;
+         }
+ 
+-        mCurrentProvider = getProviderForMode(mode);
+-
+-        if (mCurrentProvider == null) {
++        ChargingControlProvider provider = getProviderForMode(mode);
++        if (provider == null) {
+             return false;
+         }
++        // A rejected mode must not invalidate the currently usable provider.
++        mCurrentProvider = provider;
+ 
+         putInt(LineageSettings.System.CHARGING_CONTROL_MODE, mode);
+         return true;
+     }
+ 
+     ChargingControlProvider getProviderForMode(int mode) {
+-        if (mode < MODE_NONE || mode > MODE_LIMIT) {
++        if (mChargingControl == null || mode < MODE_NONE || mode > MODE_LIMIT) {
+             return null;
+         }
+ 
+@@ -192,6 +196,9 @@ public class ChargingControlController extends LineageHealthFeature {
+     }
+ 
+     public boolean setStartTime(int time) {
++        if (!isSupported()) {
++            return false;
++        }
+         if (time < 0 || time > 24 * 60 * 60) {
+             return false;
+         }
+@@ -207,6 +214,9 @@ public class ChargingControlController extends LineageHealthFeature {
+     }
+ 
+     public boolean setTargetTime(int time) {
++        if (!isSupported()) {
++            return false;
++        }
+         if (time < 0 || time > 24 * 60 * 60) {
+             return false;
+         }
+@@ -222,6 +232,9 @@ public class ChargingControlController extends LineageHealthFeature {
+     }
+ 
+     public boolean setLimit(int limit) {
++        if (!isSupported()) {
++            return false;
++        }
+         if (limit < 0 || limit > 100) {
+             return false;
+         }
+@@ -231,11 +244,17 @@ public class ChargingControlController extends LineageHealthFeature {
+     }
+ 
+     public boolean reset() {
++        if (!isSupported()) {
++            return false;
++        }
+         return setEnabled(mDefaultEnabled) && setMode(mDefaultMode) && setLimit(mDefaultLimit)
+                 && setStartTime(mDefaultStartTime) && setTargetTime(mDefaultTargetTime);
+     }
+ 
+     private void updateBatteryInfo(Intent intent) {
++        if (!isSupported()) {
++            return;
++        }
+         int battStatus = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+         int battPlugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
+ 
+@@ -263,6 +282,9 @@ public class ChargingControlController extends LineageHealthFeature {
+     }
+ 
+     private void updateBatteryInfo() {
++        if (!isSupported()) {
++            return;
++        }
+         IntentFilter ifilter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
+         Intent batteryStatus = mContext.registerReceiver(null, ifilter, Context.RECEIVER_EXPORTED);
+         if (batteryStatus == null) {
+@@ -274,7 +296,7 @@ public class ChargingControlController extends LineageHealthFeature {
+ 
+     @Override
+     public void onStart() {
+-        if (mChargingControl == null) {
++        if (!isSupported()) {
+             return;
+         }
+ 
+@@ -293,6 +315,9 @@ public class ChargingControlController extends LineageHealthFeature {
+     }
+ 
+     protected void resetInternalState() {
++        if (!isSupported()) {
++            return;
++        }
+         mIsControlCancelledOnce = false;
+         mChargingNotification.cancel();
+ 
+@@ -300,6 +325,9 @@ public class ChargingControlController extends LineageHealthFeature {
+     }
+ 
+     protected void setChargingCancelledOnce() {
++        if (!isSupported()) {
++            return;
++        }
+         mIsControlCancelledOnce = true;
+ 
+         if (mCurrentProvider.requiresBatteryLevelMonitoring()) {
+@@ -323,6 +351,9 @@ public class ChargingControlController extends LineageHealthFeature {
+     }
+ 
+     private void onPowerConnected() {
++        if (!isSupported()) {
++            return;
++        }
+         if (mBattReceiver == null) {
+             mBattReceiver = new LineageHealthBatteryBroadcastReceiver();
+         } else {
+@@ -411,6 +442,9 @@ public class ChargingControlController extends LineageHealthFeature {
+     }
+ 
+     protected void updateChargeControl() {
++        if (!isSupported()) {
++            return;
++        }
+         if (!isEnabled() || mIsControlCancelledOnce || !mIsPowerConnected) {
+             mCurrentProvider.disable();
+             mChargingNotification.cancel();
+@@ -468,10 +502,13 @@ public class ChargingControlController extends LineageHealthFeature {
+      *     - ${@link lineageos.health.HealthInterface#MODE_LIMIT}
+      */
+     private boolean isProvideSupportCCMode(int mode) {
+-        return mCurrentProvider.isChargingControlModeSupported(mode);
++        return isSupported() && mCurrentProvider.isChargingControlModeSupported(mode);
+     }
+ 
+     private void handleSettingChange() {
++        if (!isSupported()) {
++            return;
++        }
+         int mode = getMode();
+ 
+         if (mIsEnabled != isEnabled()) {
+@@ -518,6 +555,10 @@ public class ChargingControlController extends LineageHealthFeature {
+ 
+     @Override
+     public void dump(PrintWriter pw) {
++        if (!isSupported()) {
++            pw.println("Charging control unavailable: no supported provider");
++            return;
++        }
+         pw.println();
+         pw.println("ChargingControlController Configuration:");
+         pw.println("  Enabled: " + isEnabled());
+-- 
+2.43.0
+
