@@ -1,7 +1,7 @@
 From 906379343a5ac77813901cfd69d456c66f0dbf7f Mon Sep 17 00:00:00 2001
 From: WeiguangTWK <weiguangtwk@outlook.com>
 Date: Thu, 2 Jul 2026 16:25:01 +0800
-Subject: [PATCH] Neko LineageOS: [i10n] Add zh-rCN for Dolby app
+Subject: Neko LineageOS: [i10n] Add zh-rCN for Dolby app
 
 ---
  dolby/res/values-zh-rCN/strings.xml | 74 +++++++++++++++++++++++++++++

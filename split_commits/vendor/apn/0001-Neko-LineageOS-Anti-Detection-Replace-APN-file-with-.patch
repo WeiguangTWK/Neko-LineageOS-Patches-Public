@@ -1,0 +1,38 @@
+From 757d0157b0819551d44d37bef1d000f352f1cd21 Mon Sep 17 00:00:00 2001
+From: WeiguangTWK <weiguangtwk@outlook.com>
+Date: Mon, 12 Oct 2026 15:06:09 +0800
+Subject: [PATCH] Neko LineageOS: [Anti Detection] Replace APN file with no
+ Lineage brand one
+
+Change-Id: Ib3932172f5cc0702dab80f785c2cd8cc8867923e
+---
+ Android.bp | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/Android.bp b/Android.bp
+index 9af9c65..7e6c139 100644
+--- a/Android.bp
++++ b/Android.bp
+@@ -11,10 +11,18 @@ genrule {
+     cmd: "XMLLINT=$(location xmllint) $(location make-apns) $(in) > $(out)",
+ }
+ 
++genrule {
++    name: "apns-conf_without_comments",
++    srcs: [":apns-conf"],
++    tools: ["strip_xml_comments"],
++    out: ["stripped/apns-conf.xml"],
++    cmd: "$(location strip_xml_comments) --input $(in) --output $(out)",
++}
++
+ prebuilt_etc_xml {
+     name: "apns-conf.xml",
+     product_specific: true,
+-    src: ":apns-conf",
++    src: ":apns-conf_without_comments",
+     schema: ":apns-conf-schema",
+ }
+ 
+-- 
+2.43.0
+

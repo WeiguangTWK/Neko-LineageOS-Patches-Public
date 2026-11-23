@@ -1,0 +1,31 @@
+From c187fc866210c12c0ab994a635ea244492dbb54e Mon Sep 17 00:00:00 2001
+From: WeiguangTWK <weiguangtwk@outlook.com>
+Date: Fri, 20 Nov 2026 13:22:51 +0800
+Subject: Neko LineageOS: dolby: Skip VINTF injection when provided by the device
+
+---
+ dolby.mk | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/dolby.mk b/dolby.mk
+index 8d71d3f..bfda1e6 100644
+--- a/dolby.mk
++++ b/dolby.mk
+@@ -28,11 +28,14 @@ AUDIO_FEATURE_ENABLED_DS2_DOLBY_DAP := true
+ BOARD_VENDOR_SEPOLICY_DIRS += $(DOLBY_PATH)/sepolicy/vendor
+ 
+ # HIDL
++# Devices providing their own Dolby VINTF declarations can skip installation here.
++ifneq ($(DOLBY_SKIP_VINTF_INJECT),true)
+ DEVICE_FRAMEWORK_COMPATIBILITY_MATRIX_FILE += $(DOLBY_PATH)/dolby_framework_matrix.xml
+ 
+ PRODUCT_PACKAGES += \
+     vendor.dolby.hardware.dms@2.0-service.xml \
+     vendor.dolby.media.c2.xml
++endif
+ 
+ # Configs
+ PRODUCT_COPY_FILES += \
+-- 
+2.43.0
+
