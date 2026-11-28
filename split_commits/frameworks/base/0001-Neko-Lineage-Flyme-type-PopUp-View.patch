@@ -1,4 +1,4 @@
-From fbc0bd944ca3feaa9bb1c74520b1b92578906a66 Mon Sep 17 00:00:00 2001
+From 042954184c4aabeef9a5ff4be7ecfd926808afb2 Mon Sep 17 00:00:00 2001
 From: WeiguangTWK <weiguangtwk@outlook.com>
 Date: Tue, 30 Jun 2026 14:10:06 +0800
 Subject: [PATCH] Neko-Lineage: Flyme-type PopUp View
@@ -22,7 +22,7 @@ signed-off-by: WeiguangTWK <weiguangtwk@outlook.com>
  core/java/android/view/ViewRootImplExt.java   |   66 +
  core/java/android/view/WindowLayout.java      |    5 +-
  core/java/android/view/WindowLayoutExt.java   |   42 +
- core/java/android/view/WindowManager.java     |   16 +-
+ core/java/android/view/WindowManager.java     |    9 +-
  .../android/view/WindowlessWindowManager.java |    4 +
  .../view/animation/ClipRectAnimationF.java    |   94 +
  .../view/animation/RadiusAnimation.java       |   56 +
@@ -97,7 +97,7 @@ signed-off-by: WeiguangTWK <weiguangtwk@outlook.com>
  .../server/wm/PinnedWindowOverlayView.java    |  128 ++
  .../server/wm/PopUpAnimationController.java   |  775 ++++++++
  .../server/wm/PopUpSettingsConfig.java        |  148 ++
- .../server/wm/PopUpWindowController.java      | 1570 +++++++++++++++++
+ .../server/wm/PopUpWindowController.java      | 1567 +++++++++++++++++
  .../com/android/server/wm/RecentTasks.java    |    3 +
  .../server/wm/RootWindowContainer.java        |    2 +
  .../com/android/server/wm/RunningTasks.java   |    3 +-
@@ -105,12 +105,12 @@ signed-off-by: WeiguangTWK <weiguangtwk@outlook.com>
  .../java/com/android/server/wm/Session.java   |    6 +
  .../android/server/wm/SurfaceAnimatorExt.java |   87 +
  .../android/server/wm/SurfaceFreezerExt.java  |  202 +++
- .../core/java/com/android/server/wm/Task.java |   46 +-
+ .../core/java/com/android/server/wm/Task.java |   44 +-
  .../android/server/wm/TaskDisplayArea.java    |   18 +-
  .../com/android/server/wm/TaskFragment.java   |   38 +-
  .../server/wm/TaskWindowSurfaceInfo.java      | 1141 ++++++++++++
  .../server/wm/TopActivityRecorder.java        |  360 ++++
- .../com/android/server/wm/Transition.java     |   91 +-
+ .../com/android/server/wm/Transition.java     |   99 +-
  .../server/wm/TransitionController.java       |    9 +-
  .../android/server/wm/TransitionInfoExt.java  |  111 ++
  .../wm/WindowChangeAnimationSpecExt.java      |  374 ++++
@@ -118,11 +118,11 @@ signed-off-by: WeiguangTWK <weiguangtwk@outlook.com>
  .../android/server/wm/WindowContainerExt.java |  379 ++++
  .../server/wm/WindowManagerService.java       |    8 +
  .../server/wm/WindowManagerServiceExt.java    |   87 +
- .../server/wm/WindowResizingAlgorithm.java    |  196 ++
+ .../server/wm/WindowResizingAlgorithm.java    |  196 +++
  .../com/android/server/wm/WindowState.java    |   14 +-
  .../server/wm/WindowSurfacePlacer.java        |    1 +
  .../com/android/server/wm/WindowToken.java    |    3 +
- 113 files changed, 9806 insertions(+), 69 deletions(-)
+ 113 files changed, 9803 insertions(+), 68 deletions(-)
  create mode 100644 core/java/android/app/ActivityOptionsExt.java
  create mode 100644 core/java/android/content/res/ConfigurationExt.java
  create mode 100644 core/java/android/view/MotionEventExt.java
@@ -777,33 +777,19 @@ index 000000000..4f95461a6
 +    }
 +}
 diff --git a/core/java/android/view/WindowManager.java b/core/java/android/view/WindowManager.java
-index 647d50a29..3b3d53e86 100644
+index 647d50a29..ffc56581f 100644
 --- a/core/java/android/view/WindowManager.java
 +++ b/core/java/android/view/WindowManager.java
-@@ -577,7 +577,8 @@ public interface WindowManager extends ViewManager {
+@@ -577,7 +577,7 @@ public interface WindowManager extends ViewManager {
              TRANSIT_FLAG_PHYSICAL_DISPLAY_SWITCH,
              TRANSIT_FLAG_AOD_APPEARING,
              TRANSIT_FLAG_AVOID_MOVE_TO_FRONT,
 -            TRANSIT_FLAG_DISPLAY_LEVEL_TRANSITION
 +            TRANSIT_FLAG_DISPLAY_LEVEL_TRANSITION,
-+            TRANSIT_FLAG_MOVE_TASK_TO_BACK,
      })
      @Retention(RetentionPolicy.SOURCE)
      @interface TransitionFlags {}
-@@ -637,6 +638,12 @@ public interface WindowManager extends ViewManager {
-     @SystemApi
-     int DISPLAY_IME_POLICY_LOCAL = 0;
- 
-+    /**
-+     * Transition flag: Indicates that task is moved to back.
-+     * @hide
-+     */
-+    int TRANSIT_FLAG_MOVE_TASK_TO_BACK = (1 << 15); // 0x8000
-+
-     /**
-      * Display IME Policy: The IME should appear on a fallback display.
-      *
-@@ -2590,6 +2597,11 @@ public interface WindowManager extends ViewManager {
+@@ -2590,6 +2590,11 @@ public interface WindowManager extends ViewManager {
           */
          public static final int TYPE_STATUS_BAR_ADDITIONAL = FIRST_SYSTEM_WINDOW + 41;
  
@@ -815,7 +801,7 @@ index 647d50a29..3b3d53e86 100644
          /**
           * End of types of system windows.
           */
-@@ -2655,6 +2667,8 @@ public interface WindowManager extends ViewManager {
+@@ -2655,6 +2660,8 @@ public interface WindowManager extends ViewManager {
                  TYPE_STATUS_BAR_ADDITIONAL,
                  // TODO(b/398759994): Rename to TYPE_INVALID
                  INVALID_WINDOW_TYPE,
@@ -3048,7 +3034,7 @@ index 6987b4601..31a1ec845 100644
              transition.collectExistenceChange(wc);
          } else {
 diff --git a/services/core/java/com/android/server/wm/ActivityClientController.java b/services/core/java/com/android/server/wm/ActivityClientController.java
-index 3d249aa96..44655deb8 100644
+index 70e06082e..585b2f5ad 100644
 --- a/services/core/java/com/android/server/wm/ActivityClientController.java
 +++ b/services/core/java/com/android/server/wm/ActivityClientController.java
 @@ -60,6 +60,7 @@ import static com.android.server.wm.ActivityTaskManagerDebugConfig.TAG_WITH_CLAS
@@ -3092,10 +3078,10 @@ index 0715550d6..438e43c55 100644
                  if (windowingMode != WINDOWING_MODE_UNDEFINED) {
                      Slog.wtf(TAG, "Unknown windowing mode for task=" + focusedTask
 diff --git a/services/core/java/com/android/server/wm/ActivityRecord.java b/services/core/java/com/android/server/wm/ActivityRecord.java
-index bd9ed05f9..bcaa41472 100644
+index 15a03c81c..ee26005b9 100644
 --- a/services/core/java/com/android/server/wm/ActivityRecord.java
 +++ b/services/core/java/com/android/server/wm/ActivityRecord.java
-@@ -206,6 +206,8 @@ import static com.android.server.wm.ActivityTaskManagerService.RELAUNCH_REASON_N
+@@ -208,6 +208,8 @@ import static com.android.server.wm.ActivityTaskManagerService.RELAUNCH_REASON_N
  import static com.android.server.wm.ActivityTaskManagerService.RELAUNCH_REASON_WINDOWING_MODE_RESIZE;
  import static com.android.server.wm.ActivityTaskManagerService.getInputDispatchingTimeoutMillisLocked;
  import static com.android.server.wm.ActivityTaskManagerService.isPip2ExperimentEnabled;
@@ -3104,7 +3090,7 @@ index bd9ed05f9..bcaa41472 100644
  import static com.android.server.wm.StartingData.AFTER_TRANSACTION_COPY_TO_CLIENT;
  import static com.android.server.wm.StartingData.AFTER_TRANSACTION_IDLE;
  import static com.android.server.wm.StartingData.AFTER_TRANSACTION_REMOVE_DIRECTLY;
-@@ -3119,6 +3121,15 @@ final class ActivityRecord extends WindowToken {
+@@ -3121,6 +3123,15 @@ final class ActivityRecord extends WindowToken {
          return super.isFocusable() && (canReceiveKeys() || isAlwaysFocusable());
      }
  
@@ -3120,7 +3106,7 @@ index bd9ed05f9..bcaa41472 100644
      boolean canReceiveKeys() {
          return getWindowConfiguration().canReceiveKeys() && !mWaitForEnteringPinnedMode;
      }
-@@ -3192,6 +3203,9 @@ final class ActivityRecord extends WindowToken {
+@@ -3194,6 +3205,9 @@ final class ActivityRecord extends WindowToken {
  
      /** @return whether this activity is non-resizeable but is forced to be resizable. */
      boolean canForceResizeNonResizable(int windowingMode) {
@@ -3130,7 +3116,7 @@ index bd9ed05f9..bcaa41472 100644
          if (windowingMode == WINDOWING_MODE_PINNED && info.supportsPictureInPicture()) {
              return false;
          }
-@@ -3648,7 +3662,7 @@ final class ActivityRecord extends WindowToken {
+@@ -3650,7 +3664,7 @@ final class ActivityRecord extends WindowToken {
              Transition newTransition = null;
              if (!chain.isCollecting()) {
                  chain.attachTransition(
@@ -3139,7 +3125,7 @@ index bd9ed05f9..bcaa41472 100644
                  newTransition = chain.getTransition();
              }
              if (chain.isCollecting()) {
-@@ -3665,6 +3679,7 @@ final class ActivityRecord extends WindowToken {
+@@ -3667,6 +3681,7 @@ final class ActivityRecord extends WindowToken {
              // the next focusable task should be focused.
              if (mayAdjustTop && task.topRunningActivity(true /* focusableOnly */)
                      == null) {
@@ -3147,7 +3133,7 @@ index bd9ed05f9..bcaa41472 100644
                  task.adjustFocusToNextFocusableTask("finish-top", false /* allowFocusSelf */,
                          shouldAdjustGlobalFocus);
              }
-@@ -4331,9 +4346,6 @@ final class ActivityRecord extends WindowToken {
+@@ -4333,9 +4348,6 @@ final class ActivityRecord extends WindowToken {
          final WindowContainer trigger = remove && task != null && task.getChildCount() == 1
                  ? task : this;
          final ActionChain chain = mAtmService.mChainTracker.startTransit("appDied");
@@ -3157,7 +3143,7 @@ index bd9ed05f9..bcaa41472 100644
          chain.collectClose(trigger);
          cleanUp(true /* cleanServices */, true /* setState */);
          if (remove) {
-@@ -6110,7 +6122,7 @@ final class ActivityRecord extends WindowToken {
+@@ -6112,7 +6124,7 @@ final class ActivityRecord extends WindowToken {
       */
      @VisibleForTesting
      boolean shouldPauseActivity(ActivityRecord activeActivity) {
@@ -3166,7 +3152,7 @@ index bd9ed05f9..bcaa41472 100644
                  // We will only allow pausing if results is null, otherwise it will cause this
                  // activity to resume before getting result
                  && (results == null);
-@@ -6133,7 +6145,7 @@ final class ActivityRecord extends WindowToken {
+@@ -6135,7 +6147,7 @@ final class ActivityRecord extends WindowToken {
       * - should be focusable
       */
      private boolean shouldBeResumed(ActivityRecord activeActivity) {
@@ -3175,7 +3161,7 @@ index bd9ed05f9..bcaa41472 100644
                  && getTaskFragment().getVisibility(activeActivity)
                          == TASK_FRAGMENT_VISIBILITY_VISIBLE
                  && canResumeByCompat();
-@@ -8204,6 +8216,11 @@ final class ActivityRecord extends WindowToken {
+@@ -8206,6 +8218,11 @@ final class ActivityRecord extends WindowToken {
          computeConfigByResolveHint(getResolvedOverrideConfiguration(), newParentConfig);
          aspectRatioPolicy.setLetterboxBoundsForFixedOrientationAndAspectRatio(
                  new Rect(resolvedBounds));
@@ -3187,7 +3173,7 @@ index bd9ed05f9..bcaa41472 100644
      }
  
      @Override
-@@ -8272,6 +8289,7 @@ final class ActivityRecord extends WindowToken {
+@@ -8274,6 +8291,7 @@ final class ActivityRecord extends WindowToken {
                      // as a part of WindowOrganizerController#finishTransition().
                      // If not checked the activity might be collected for the wrong transition,
                      // such as a TRANSIT_OPEN transition requested right after TRANSIT_PIP.
@@ -3195,7 +3181,7 @@ index bd9ed05f9..bcaa41472 100644
                      && !(mWaitForEnteringPinnedMode
                      && mTransitionController.inFinishingTransition(this))) {
                  mTransitionController.collect(this);
-@@ -8512,6 +8530,8 @@ final class ActivityRecord extends WindowToken {
+@@ -8514,6 +8532,8 @@ final class ActivityRecord extends WindowToken {
          }
          ProtoLog.v(WM_DEBUG_CONFIGURATION, "Ensuring correct configuration: %s", this);
  
@@ -3205,7 +3191,7 @@ index bd9ed05f9..bcaa41472 100644
          final boolean displayChanged = mLastReportedDisplayId != newDisplayId;
          if (displayChanged) {
 diff --git a/services/core/java/com/android/server/wm/ActivityStarter.java b/services/core/java/com/android/server/wm/ActivityStarter.java
-index ca3ef12ad..2f6e21276 100644
+index fab301040..17f45d5aa 100644
 --- a/services/core/java/com/android/server/wm/ActivityStarter.java
 +++ b/services/core/java/com/android/server/wm/ActivityStarter.java
 @@ -31,6 +31,7 @@ import static android.app.ActivityManager.isStartResultSuccessful;
@@ -3216,7 +3202,7 @@ index ca3ef12ad..2f6e21276 100644
  import static android.app.WindowConfiguration.WINDOWING_MODE_PINNED;
  import static android.app.WindowConfiguration.WINDOWING_MODE_UNDEFINED;
  import static android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK;
-@@ -790,6 +791,10 @@ class ActivityStarter {
+@@ -801,6 +802,10 @@ class ActivityStarter {
          String callerActivityName = null;
          ActivityRecord launchingRecord = null;
          try {
@@ -3227,7 +3213,7 @@ index ca3ef12ad..2f6e21276 100644
              onExecutionStarted();
  
              if (mRequest.intent != null) {
-@@ -1713,6 +1718,19 @@ class ActivityStarter {
+@@ -1730,6 +1735,19 @@ class ActivityStarter {
          int result = START_CANCELED;
          final Task startedActivityRootTask;
  
@@ -3247,7 +3233,7 @@ index ca3ef12ad..2f6e21276 100644
          RemoteTransition remoteTransition = r.takeRemoteTransition();
          // Create a display snapshot as soon as possible.
          if (isIndependentLaunch && mRequest.freezeScreen) {
-@@ -2140,7 +2158,7 @@ class ActivityStarter {
+@@ -2157,7 +2175,7 @@ class ActivityStarter {
                  mOptions, sourceRecord);
          if (mDoResume) {
              final ActivityRecord topTaskActivity = startedTask.topRunningActivityLocked();
@@ -3256,7 +3242,7 @@ index ca3ef12ad..2f6e21276 100644
                      || (topTaskActivity != null && topTaskActivity.isTaskOverlay()
                      && mStartActivity != topTaskActivity)) {
                  // If the activity is not focusable, we can't resume it, but still would like to
-@@ -2261,6 +2279,7 @@ class ActivityStarter {
+@@ -2278,6 +2296,7 @@ class ActivityStarter {
              Task targetTask) {
          mSupervisor.getLaunchParamsController().calculate(targetTask, r.info.windowLayout, r,
                  sourceRecord, mOptions, mRequest, PHASE_BOUNDS, mLaunchParams);
@@ -3265,7 +3251,7 @@ index ca3ef12ad..2f6e21276 100644
                  ? mLaunchParams.mPreferredTaskDisplayArea
                  : mRootWindowContainer.getDefaultTaskDisplayArea();
 diff --git a/services/core/java/com/android/server/wm/ActivityTaskManagerService.java b/services/core/java/com/android/server/wm/ActivityTaskManagerService.java
-index c695279f5..84e33ef51 100644
+index 43b485d18..9a90c0f02 100644
 --- a/services/core/java/com/android/server/wm/ActivityTaskManagerService.java
 +++ b/services/core/java/com/android/server/wm/ActivityTaskManagerService.java
 @@ -138,6 +138,8 @@ import static com.android.server.wm.Task.REPARENT_KEEP_ROOT_TASK_AT_FRONT;
@@ -3277,7 +3263,7 @@ index c695279f5..84e33ef51 100644
  import android.Manifest;
  import android.annotation.EnforcePermission;
  import android.annotation.IntDef;
-@@ -2782,6 +2784,8 @@ public class ActivityTaskManagerService extends IActivityTaskManager.Stub {
+@@ -2788,6 +2790,8 @@ public class ActivityTaskManagerService extends IActivityTaskManager.Stub {
              return;
          }
  
@@ -3286,7 +3272,7 @@ index c695279f5..84e33ef51 100644
          final Task rootTask = mRootWindowContainer.getTopDisplayFocusedRootTask();
          if (rootTask == null || task != rootTask.getTopMostTask()) {
              throw new IllegalArgumentException("Invalid task, not in foreground");
-@@ -4207,6 +4211,13 @@ public class ActivityTaskManagerService extends IActivityTaskManager.Stub {
+@@ -4213,6 +4217,13 @@ public class ActivityTaskManagerService extends IActivityTaskManager.Stub {
              return true;
          }
  
@@ -3300,7 +3286,7 @@ index c695279f5..84e33ef51 100644
          // Activity supports picture-in-picture, now check that we can enter PiP at this
          // point, if it is
          if (!r.checkEnterPictureInPictureState("enterPictureInPictureMode",
-@@ -7330,6 +7341,7 @@ public class ActivityTaskManagerService extends IActivityTaskManager.Stub {
+@@ -7336,6 +7347,7 @@ public class ActivityTaskManagerService extends IActivityTaskManager.Stub {
          public boolean onForceStopPackage(String packageName, boolean doit, boolean evenPersistent,
                  int userId) {
              synchronized (mGlobalLock) {
@@ -3528,7 +3514,7 @@ index b9be7b960..94f0d6396 100644
  
              if (prepareAnimation) {
 diff --git a/services/core/java/com/android/server/wm/BackgroundActivityStartController.java b/services/core/java/com/android/server/wm/BackgroundActivityStartController.java
-index 928f09927..8a199077c 100644
+index 117d5c7b3..10acc73f8 100644
 --- a/services/core/java/com/android/server/wm/BackgroundActivityStartController.java
 +++ b/services/core/java/com/android/server/wm/BackgroundActivityStartController.java
 @@ -332,6 +332,7 @@ public class BackgroundActivityStartController {
@@ -6647,10 +6633,10 @@ index 000000000..6879f03f1
 +}
 diff --git a/services/core/java/com/android/server/wm/PopUpWindowController.java b/services/core/java/com/android/server/wm/PopUpWindowController.java
 new file mode 100644
-index 000000000..ca67a674e
+index 000000000..310c706d9
 --- /dev/null
 +++ b/services/core/java/com/android/server/wm/PopUpWindowController.java
-@@ -0,0 +1,1570 @@
+@@ -0,0 +1,1567 @@
 +/*
 + * Copyright (C) 2023-2024 The Nameless-AOSP Project
 + * Copyright (C) 2026 The AviumUI Project
@@ -6672,8 +6658,6 @@ index 000000000..ca67a674e
 +import static android.window.TransitionInfo.FLAG_EXIT_POP_UP_VIEW_DISPLAY_ROTATION;
 +import static android.window.TransitionInfo.FLAG_LAUNCH_POP_UP_VIEW_FROM_RECENTS;
 +import static android.window.TransitionInfo.FLAG_SCHEDULE_POP_UP_VIEW;
-+
-+import static com.android.server.wm.Transition.ChangeInfo.FLAG_CHANGE_SHOULD_SKIP_TRANSITIONS;
 +
 +import static com.android.internal.util.android.DebugConstants.DEBUG_POP_UP;
 +import static com.android.internal.util.android.PopUpViewManager.FEATURE_SUPPORTED;
@@ -6931,10 +6915,9 @@ index 000000000..ca67a674e
 +                flags |= FLAG_EXIT_POP_UP_VIEW_BY_DRAG;
 +            }
 +        }
-+        if (WindowConfiguration.isPopUpWindowMode(info.mContainer.getWindowingMode())
-+                && (info.mIsKeyguardGoingAway || info.mIsMoveTaskToBack)) {
-+            info.mFlags |= FLAG_CHANGE_SHOULD_SKIP_TRANSITIONS;
-+        }
++        info.mSkipPopUpTransition =
++                WindowConfiguration.isPopUpWindowMode(info.mContainer.getWindowingMode())
++                        && (info.mIsKeyguardGoingAway || info.mIsMoveTaskToBack);
 +        return flags;
 +    }
 +
@@ -8649,18 +8632,10 @@ index 000000000..2c4baea51
 +    }
 +}
 diff --git a/services/core/java/com/android/server/wm/Task.java b/services/core/java/com/android/server/wm/Task.java
-index fd8345e36..a6aa5a9e1 100644
+index 44c798662..05544f8da 100644
 --- a/services/core/java/com/android/server/wm/Task.java
 +++ b/services/core/java/com/android/server/wm/Task.java
-@@ -70,6 +70,7 @@ import static android.view.WindowManager.LayoutParams.TYPE_APPLICATION_STARTING;
- import static android.view.WindowManager.LayoutParams.TYPE_BASE_APPLICATION;
- import static android.view.WindowManager.TRANSIT_CLOSE;
- import static android.view.WindowManager.TRANSIT_FLAG_APP_CRASHED;
-+import static android.view.WindowManager.TRANSIT_FLAG_MOVE_TASK_TO_BACK;
- import static android.view.WindowManager.TRANSIT_OPEN;
- import static android.view.WindowManager.TRANSIT_TO_BACK;
- import static android.view.WindowManager.TRANSIT_TO_FRONT;
-@@ -113,6 +114,8 @@ import static com.android.server.wm.WindowManagerDebugConfig.TAG_WM;
+@@ -114,6 +114,8 @@ import static com.android.server.wm.WindowManagerDebugConfig.TAG_WM;
  
  import static java.lang.Integer.MAX_VALUE;
  
@@ -8669,7 +8644,7 @@ index fd8345e36..a6aa5a9e1 100644
  import android.annotation.IntDef;
  import android.annotation.NonNull;
  import android.annotation.Nullable;
-@@ -720,6 +723,8 @@ class Task extends TaskFragment {
+@@ -721,6 +723,8 @@ class Task extends TaskFragment {
          mRemoveWithTaskOrganizer = _removeWithTaskOrganizer;
          mIsTrimmableFromRecents = true;
          EventLogTags.writeWmTaskCreated(mTaskId);
@@ -8678,7 +8653,7 @@ index fd8345e36..a6aa5a9e1 100644
      }
  
      static Task fromWindowContainerToken(WindowContainerToken token) {
-@@ -1659,6 +1664,7 @@ class Task extends TaskFragment {
+@@ -1660,6 +1664,7 @@ class Task extends TaskFragment {
                          !REMOVE_FROM_RECENTS, reason);
              }
          } else if (!mReuseTask && shouldRemoveSelfOnLastChildRemoval()) {
@@ -8686,7 +8661,7 @@ index fd8345e36..a6aa5a9e1 100644
              reason += ", last child = " + r + " in " + this;
              removeIfPossible(reason);
          }
-@@ -2147,9 +2153,11 @@ class Task extends TaskFragment {
+@@ -2148,9 +2153,11 @@ class Task extends TaskFragment {
              mTaskSupervisor.scheduleUpdateMultiWindowMode(this);
          }
  
@@ -8701,7 +8676,7 @@ index fd8345e36..a6aa5a9e1 100644
  
          // If the configuration supports persistent bounds (eg. Freeform), keep track of the
          // current (non-fullscreen) bounds for persistence.
-@@ -2226,6 +2234,7 @@ class Task extends TaskFragment {
+@@ -2227,6 +2234,7 @@ class Task extends TaskFragment {
  
          if (prevWindowingMode != getWindowingMode()) {
              taskDisplayArea.onRootTaskWindowingModeChanged(this);
@@ -8709,7 +8684,7 @@ index fd8345e36..a6aa5a9e1 100644
          }
  
          if (!isOrganized() && !getRequestedOverrideBounds().isEmpty() && mDisplayContent != null) {
-@@ -2245,6 +2254,10 @@ class Task extends TaskFragment {
+@@ -2246,6 +2254,10 @@ class Task extends TaskFragment {
              // placed properly when always on top state changes.
              taskDisplayArea.positionChildAt(POSITION_TOP, this, false /* includingParents */);
          }
@@ -8720,7 +8695,7 @@ index fd8345e36..a6aa5a9e1 100644
      }
  
      void resolveLeafTaskOnlyOverrideConfigs(Configuration newParentConfig, Rect previousBounds) {
-@@ -2415,6 +2428,9 @@ class Task extends TaskFragment {
+@@ -2416,6 +2428,9 @@ class Task extends TaskFragment {
              return prevWinMode != newWinMode || prevBounds.width() != newBounds.width()
                      || prevBounds.height() != newBounds.height();
          }
@@ -8730,7 +8705,7 @@ index fd8345e36..a6aa5a9e1 100644
          // Only do an animation into and out-of freeform mode for now. Other mode
          // transition animations are currently handled by system-ui.
          return (prevWinMode == WINDOWING_MODE_FREEFORM) != (newWinMode == WINDOWING_MODE_FREEFORM);
-@@ -3016,6 +3032,7 @@ class Task extends TaskFragment {
+@@ -3017,6 +3032,7 @@ class Task extends TaskFragment {
          if (forceResizable) return true;
          if (mForceNonResizeOverride) return false;
          return mForceResizeOverride || ActivityInfo.isResizeableMode(mResizeMode)
@@ -8738,7 +8713,7 @@ index fd8345e36..a6aa5a9e1 100644
                  || (mSupportsPictureInPicture && checkPictureInPictureSupport);
      }
  
-@@ -3396,6 +3413,8 @@ class Task extends TaskFragment {
+@@ -3397,6 +3413,8 @@ class Task extends TaskFragment {
              mTaskInputSink.applyChangesToSurfaceIfChanged(getPendingTransaction());
          }
          super.prepareSurfaces();
@@ -8747,7 +8722,7 @@ index fd8345e36..a6aa5a9e1 100644
      }
  
      /**
-@@ -4935,6 +4954,8 @@ class Task extends TaskFragment {
+@@ -4935,6 +4953,8 @@ class Task extends TaskFragment {
                  super.setWindowingMode(windowingMode);
              }
  
@@ -8756,7 +8731,7 @@ index fd8345e36..a6aa5a9e1 100644
              if (creating) {
                  // Nothing else to do if we don't have a window container yet. E.g. call from ctor.
                  return;
-@@ -5274,7 +5295,7 @@ class Task extends TaskFragment {
+@@ -5274,7 +5294,7 @@ class Task extends TaskFragment {
              mInResumeTopActivity = true;
  
              if (isLeafTask()) {
@@ -8765,7 +8740,7 @@ index fd8345e36..a6aa5a9e1 100644
                      someActivityResumed = resumeTopActivityInnerLocked(prev, options, deferPause);
                  }
              } else {
-@@ -5893,7 +5914,7 @@ class Task extends TaskFragment {
+@@ -5893,7 +5913,7 @@ class Task extends TaskFragment {
          if (DEBUG_SWITCH) Slog.v(TAG_SWITCH, "moveTaskToFront: " + tr);
  
          final ActivityRecord pipCandidate = findEnterPipOnTaskSwitchCandidate(
@@ -8774,15 +8749,14 @@ index fd8345e36..a6aa5a9e1 100644
  
          if (tr != this && !tr.isDescendantOf(this)) {
              // nothing to do!
-@@ -6016,7 +6037,7 @@ class Task extends TaskFragment {
-                 mAtmService.mChainTracker.endPartial();
-                 return true;
+@@ -6018,6 +6038,7 @@ class Task extends TaskFragment {
              }
--            final Transition transition = new Transition(TRANSIT_TO_BACK, 0 /* flags */,
-+            final Transition transition = new Transition(TRANSIT_TO_BACK, TRANSIT_FLAG_MOVE_TASK_TO_BACK /* flags */,
+             final Transition transition = new Transition(TRANSIT_TO_BACK, 0 /* flags */,
                      mTransitionController, mWmService.mSyncEngine);
++            transition.markTaskToBack();
              // Guarantee that this gets its own transition by queueing on SyncEngine
              mTransitionController.startCollectOrQueue(transition,
+                     (deferred) -> {
 @@ -6033,7 +6054,9 @@ class Task extends TaskFragment {
                                  "taskToBack", transition);
                          mTransitionController.requestStartTransition(transition, tr,
@@ -10482,20 +10456,18 @@ index 000000000..333b1d710
 +    }
 +}
 diff --git a/services/core/java/com/android/server/wm/Transition.java b/services/core/java/com/android/server/wm/Transition.java
-index 9d3f453fb..fd016989a 100644
+index 9d3f453fb..551bc791f 100644
 --- a/services/core/java/com/android/server/wm/Transition.java
 +++ b/services/core/java/com/android/server/wm/Transition.java
-@@ -40,7 +40,9 @@ import static android.view.WindowManager.TRANSIT_CHANGE;
+@@ -40,6 +40,7 @@ import static android.view.WindowManager.TRANSIT_CHANGE;
  import static android.view.WindowManager.TRANSIT_CLOSE;
  import static android.view.WindowManager.TRANSIT_FLAG_AOD_APPEARING;
  import static android.view.WindowManager.TRANSIT_FLAG_IS_RECENTS;
 +import static android.view.WindowManager.TRANSIT_FLAG_KEYGUARD_GOING_AWAY;
  import static android.view.WindowManager.TRANSIT_FLAG_KEYGUARD_LOCKED;
-+import static android.view.WindowManager.TRANSIT_FLAG_MOVE_TASK_TO_BACK;
  import static android.view.WindowManager.TRANSIT_OPEN;
  import static android.view.WindowManager.TRANSIT_TO_BACK;
- import static android.view.WindowManager.TRANSIT_TO_FRONT;
-@@ -85,13 +87,17 @@ import static com.android.server.wm.SurfaceAnimator.ANIMATION_TYPE_PREDICT_BACK;
+@@ -85,13 +86,17 @@ import static com.android.server.wm.SurfaceAnimator.ANIMATION_TYPE_PREDICT_BACK;
  import static com.android.server.wm.WindowContainer.AnimationFlags.PARENTS;
  import static com.android.server.wm.WindowState.BLAST_TIMEOUT_DURATION;
  
@@ -10513,11 +10485,31 @@ index 9d3f453fb..fd016989a 100644
  import android.content.pm.ActivityInfo;
  import android.graphics.Point;
  import android.graphics.Rect;
-@@ -1198,6 +1204,16 @@ class Transition implements BLASTSyncEngine.TransactionReadyListener {
+@@ -198,6 +203,8 @@ class Transition implements BLASTSyncEngine.TransactionReadyListener {
+     final @TransitionType int mType;
+     private int mSyncId = -1;
+     private @TransitionFlags int mFlags;
++    /** Whether this transition was created by Task.moveTaskToBack(). */
++    private boolean mIsMoveTaskToBack;
+     final TransitionController mController;
+     final WindowManagerService mWmService;
+     private final BLASTSyncEngine mSyncEngine;
+@@ -416,6 +423,10 @@ class Transition implements BLASTSyncEngine.TransactionReadyListener {
+         return mToken;
+     }
+ 
++    void markTaskToBack() {
++        mIsMoveTaskToBack = true;
++    }
++
+     void addFlag(@TransitionFlags int flags) {
+         mFlags |= flags;
+     }
+@@ -1198,6 +1209,16 @@ class Transition implements BLASTSyncEngine.TransactionReadyListener {
              if (target.getParent() == null) continue;
              final SurfaceControl targetLeash = getLeashSurface(target, null /* t */);
              final SurfaceControl origParent = getOrigParentSurface(target);
-+            if ((mTargets.get(i).mFlags & ChangeInfo.FLAG_CHANGE_SHOULD_SKIP_TRANSITIONS) != 0) {
++            if (mTargets.get(i).mSkipPopUpTransition) {
 +                if (mTargets.get(i).mIsKeyguardGoingAway) {
 +                    t.reparent(targetLeash, origParent);
 +                    t.setLayer(targetLeash, target.getLastLayer());
@@ -10530,20 +10522,43 @@ index 9d3f453fb..fd016989a 100644
              // Ensure surfaceControls are re-parented back into the hierarchy.
              t.reparent(targetLeash, origParent);
              t.setLayer(targetLeash, target.getLastLayer());
-@@ -3184,6 +3200,12 @@ class Transition implements BLASTSyncEngine.TransactionReadyListener {
+@@ -1984,7 +2005,8 @@ class Transition implements BLASTSyncEngine.TransactionReadyListener {
+         // Check whether the participants were animated from back navigation.
+         mController.mAtm.mBackNavigationController.onTransactionReady(this, mTargets,
+                 transaction, mFinishTransaction);
+-        final TransitionInfo info = calculateTransitionInfo(mType, mFlags, mTargets, transaction);
++        final TransitionInfo info = calculateTransitionInfo(mType, mFlags, mTargets, transaction,
++                mIsMoveTaskToBack);
+         info.setDebugId(mSyncId);
+         mController.assignTrack(this, info);
+ 
+@@ -3155,6 +3177,14 @@ class Transition implements BLASTSyncEngine.TransactionReadyListener {
+     static TransitionInfo calculateTransitionInfo(@TransitionType int type, int flags,
+             ArrayList<ChangeInfo> sortedTargets,
+             @NonNull SurfaceControl.Transaction startT) {
++        return calculateTransitionInfo(type, flags, sortedTargets, startT,
++                false /* isMoveTaskToBack */);
++    }
++
++    @NonNull
++    private static TransitionInfo calculateTransitionInfo(@TransitionType int type, int flags,
++            ArrayList<ChangeInfo> sortedTargets, @NonNull SurfaceControl.Transaction startT,
++            boolean isMoveTaskToBack) {
+         final TransitionInfo out = new TransitionInfo(type, flags);
+         calculateTransitionRoots(out, sortedTargets, startT);
+         if (out.getRootCount() == 0) {
+@@ -3184,6 +3214,10 @@ class Transition implements BLASTSyncEngine.TransactionReadyListener {
              change.setMode(info.getTransitMode(target));
              info.mReadyMode = change.getMode();
              change.setStartAbsBounds(info.mAbsoluteBounds);
 +            if ((flags & TRANSIT_FLAG_KEYGUARD_GOING_AWAY) != 0) {
 +                info.mIsKeyguardGoingAway = true;
 +            }
-+            if ((flags & TRANSIT_FLAG_MOVE_TASK_TO_BACK) != 0) {
-+                info.mIsMoveTaskToBack = true;
-+            }
++            info.mIsMoveTaskToBack = isMoveTaskToBack;
              change.setFlags(info.getChangeFlags(target));
              info.mReadyFlags = change.getFlags();
              change.setDisplayId(info.mDisplayId, getDisplayId(target));
-@@ -3314,8 +3336,33 @@ class Transition implements BLASTSyncEngine.TransactionReadyListener {
+@@ -3314,8 +3348,33 @@ class Transition implements BLASTSyncEngine.TransactionReadyListener {
                  change.setSnapshot(info.mSnapshot, info.mSnapshotLuma);
              }
  
@@ -10562,7 +10577,7 @@ index 9d3f453fb..fd016989a 100644
 +                        info.mPopUpViewInfo.mStartDragBounds);
 +            }
 +
-+            if ((info.mFlags & ChangeInfo.FLAG_CHANGE_SHOULD_SKIP_TRANSITIONS) != 0) {
++            if (info.mSkipPopUpTransition) {
 +                if (info.mIsKeyguardGoingAway) {
 +                    startT.reparent(getLeashSurface(target, null), out.getRootLeash());
 +                    startT.setLayer(getLeashSurface(target, null), Integer.MAX_VALUE);
@@ -10578,28 +10593,7 @@ index 9d3f453fb..fd016989a 100644
          return out;
      }
  
-@@ -3776,6 +3823,10 @@ class Transition implements BLASTSyncEngine.TransactionReadyListener {
-          */
-         private static final int FLAG_BELOW_BACK_GESTURE_ANIMATION = 0x100;
- 
-+        /** Whether this change should skip transitions. */
-+        /** TODO: Find out solution in eval same value risk of FLAG_CHANGE_SHOULD_SKIP_TRANSITIONS and FLAG_BACK_GESTURE_ANIMATION */
-+        static final int FLAG_CHANGE_SHOULD_SKIP_TRANSITIONS = 0x80;
-+
-         @IntDef(prefix = { "FLAG_" }, value = {
-                 FLAG_NONE,
-                 FLAG_SEAMLESS_ROTATION,
-@@ -3786,7 +3837,8 @@ class Transition implements BLASTSyncEngine.TransactionReadyListener {
-                 FLAG_CHANGE_MOVED_TO_TOP,
-                 FLAG_CHANGE_CONFIG_AT_END,
-                 FLAG_BACK_GESTURE_ANIMATION,
--                FLAG_BELOW_BACK_GESTURE_ANIMATION
-+                FLAG_BELOW_BACK_GESTURE_ANIMATION,
-+                FLAG_CHANGE_SHOULD_SKIP_TRANSITIONS
-         })
-         @Retention(RetentionPolicy.SOURCE)
-         @interface ChangeInfoFlag {}
-@@ -3836,6 +3888,11 @@ class Transition implements BLASTSyncEngine.TransactionReadyListener {
+@@ -3836,6 +3895,12 @@ class Transition implements BLASTSyncEngine.TransactionReadyListener {
          @TransitionInfo.ChangeFlags
          int mReadyFlags;
  
@@ -10607,11 +10601,12 @@ index 9d3f453fb..fd016989a 100644
 +        PopUpViewInfo mPopUpViewInfo;
 +        boolean mIsKeyguardGoingAway;
 +        boolean mIsMoveTaskToBack;
++        boolean mSkipPopUpTransition;
 +
          ChangeInfo(@NonNull WindowContainer origState) {
              mContainer = origState;
              mVisible = origState.isVisibleRequested();
-@@ -3902,7 +3959,7 @@ class Transition implements BLASTSyncEngine.TransactionReadyListener {
+@@ -3902,7 +3967,7 @@ class Transition implements BLASTSyncEngine.TransactionReadyListener {
                  return TRANSIT_TO_FRONT;
              }
              final boolean nowVisible = wc.isVisibleRequested();
@@ -10620,7 +10615,7 @@ index 9d3f453fb..fd016989a 100644
                  return TRANSIT_CHANGE;
              }
              if (mExistenceChanged) {
-@@ -4015,7 +4072,7 @@ class Transition implements BLASTSyncEngine.TransactionReadyListener {
+@@ -4015,7 +4080,7 @@ class Transition implements BLASTSyncEngine.TransactionReadyListener {
              if ((mFlags & FLAG_CHANGE_CONFIG_AT_END) != 0) {
                  flags |= FLAG_CONFIG_AT_END;
              }
@@ -10629,7 +10624,7 @@ index 9d3f453fb..fd016989a 100644
          }
  
          /** Whether the container fills its parent Task bounds before and after the transition. */
-@@ -4033,6 +4090,32 @@ class Transition implements BLASTSyncEngine.TransactionReadyListener {
+@@ -4033,6 +4098,32 @@ class Transition implements BLASTSyncEngine.TransactionReadyListener {
              return isInvisibleOrFillingTaskBeforeTransition
                      && isInVisibleOrFillingTaskAfterTransition;
          }
@@ -11668,7 +11663,7 @@ index 000000000..7e624de3b
 +    }
 +}
 diff --git a/services/core/java/com/android/server/wm/WindowManagerService.java b/services/core/java/com/android/server/wm/WindowManagerService.java
-index c4fd7cad4..09748fff4 100644
+index 65a4a62be..a95c960db 100644
 --- a/services/core/java/com/android/server/wm/WindowManagerService.java
 +++ b/services/core/java/com/android/server/wm/WindowManagerService.java
 @@ -161,6 +161,8 @@ import static com.android.window.flags.Flags.enableDeviceStateAutoRotateSettingR
@@ -11680,7 +11675,7 @@ index c4fd7cad4..09748fff4 100644
  import android.Manifest;
  import android.Manifest.permission;
  import android.animation.ValueAnimator;
-@@ -1484,6 +1486,8 @@ public class WindowManagerService extends IWindowManager.Stub
+@@ -1485,6 +1487,8 @@ public class WindowManagerService extends IWindowManager.Stub
  
          mLatencyTracker = LatencyTracker.getInstance(context);
  
@@ -11689,7 +11684,7 @@ index c4fd7cad4..09748fff4 100644
          mSettingsObserver = new SettingsObserver();
  
          mSurfaceAnimationRunner = new SurfaceAnimationRunner(mTransactionFactory,
-@@ -3507,9 +3511,11 @@ public class WindowManagerService extends IWindowManager.Stub
+@@ -3508,9 +3512,11 @@ public class WindowManagerService extends IWindowManager.Stub
  
      @Override
      public void onUserSwitched() {
@@ -11701,7 +11696,7 @@ index c4fd7cad4..09748fff4 100644
          }
      }
  
-@@ -5960,6 +5966,8 @@ public class WindowManagerService extends IWindowManager.Stub
+@@ -5961,6 +5967,8 @@ public class WindowManagerService extends IWindowManager.Stub
                  // Ignore, we cannot do anything if we failed to register VR mode listener
              }
          }
@@ -12006,10 +12001,10 @@ index 000000000..854536db8
 +    }
 +}
 diff --git a/services/core/java/com/android/server/wm/WindowState.java b/services/core/java/com/android/server/wm/WindowState.java
-index c90391bdb..f8edaf606 100644
+index e25411130..5d1da4ed8 100644
 --- a/services/core/java/com/android/server/wm/WindowState.java
 +++ b/services/core/java/com/android/server/wm/WindowState.java
-@@ -1250,6 +1250,8 @@ class WindowState extends WindowContainer<WindowState> implements WindowManagerP
+@@ -1263,6 +1263,8 @@ class WindowState extends WindowContainer<WindowState> implements WindowManagerP
          setDrawnStateEvaluated(false /*evaluated*/);
  
          getDisplayContent().reapplyMagnificationSpec();
@@ -12018,7 +12013,7 @@ index c90391bdb..f8edaf606 100644
      }
  
      /** Returns the uid of the app that owns this window. */
-@@ -1652,6 +1654,10 @@ class WindowState extends WindowContainer<WindowState> implements WindowManagerP
+@@ -1665,6 +1667,10 @@ class WindowState extends WindowContainer<WindowState> implements WindowManagerP
          return mSession.mUid;
      }
  
@@ -12029,7 +12024,7 @@ index c90391bdb..f8edaf606 100644
      Task getTask() {
          return mActivityRecord != null ? mActivityRecord.getTask() : null;
      }
-@@ -1930,7 +1936,7 @@ class WindowState extends WindowContainer<WindowState> implements WindowManagerP
+@@ -1943,7 +1949,7 @@ class WindowState extends WindowContainer<WindowState> implements WindowManagerP
       *         case when the surface is on screen but not exiting.
       */
      boolean canAffectSystemUiFlags() {
@@ -12038,7 +12033,7 @@ index c90391bdb..f8edaf606 100644
              return false;
          }
          if (mActivityRecord == null) {
-@@ -2297,6 +2303,9 @@ class WindowState extends WindowContainer<WindowState> implements WindowManagerP
+@@ -2310,6 +2316,9 @@ class WindowState extends WindowContainer<WindowState> implements WindowManagerP
          super.removeImmediately();
  
          final DisplayContent dc = getDisplayContent();
@@ -12048,7 +12043,7 @@ index c90391bdb..f8edaf606 100644
          if (isImeLayeringTarget()) {
              // Remove the attached IME screenshot.
              dc.removeImeScreenshotByTarget(this);
-@@ -2973,6 +2982,9 @@ class WindowState extends WindowContainer<WindowState> implements WindowManagerP
+@@ -2988,6 +2997,9 @@ class WindowState extends WindowContainer<WindowState> implements WindowManagerP
          if (mActivityRecord == null  || mActivityRecord.getTask() == null) {
              return true;
          }
