@@ -1,0 +1,25 @@
+From a4bbb522e20a2bf4301c938a213a92e6c027c817 Mon Sep 17 00:00:00 2001
+From: WeiguangTWK <weiguangtwk@outlook.com>
+Date: Mon, 23 Nov 2026 12:29:41 +0800
+Subject: [PATCH] Neko LineageOS: Keep brightness when wake from Ambient
+
+Change-Id: I2a1f7c67afe30f30987555b9ef4950cc45b29e30
+---
+ overlay/Frameworks/res/values/config.xml | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/overlay/Frameworks/res/values/config.xml b/overlay/Frameworks/res/values/config.xml
+index 53fe596..362879b 100644
+--- a/overlay/Frameworks/res/values/config.xml
++++ b/overlay/Frameworks/res/values/config.xml
+@@ -30,6 +30,7 @@
+     <integer name="config_autoBrightnessDarkeningLightDebounce">1600</integer>
+     <integer name="config_autoBrightnessInitialLightSensorRate">100</integer>
+     <integer name="config_autoBrightnessLightSensorRate">200</integer>
++    <bool name="config_autoBrightnessResetAmbientLuxAfterWarmUp">false</bool>
+     <integer translatable="false" name="config_brightness_ramp_rate_fast">220</integer>
+     <integer translatable="false" name="config_brightness_ramp_rate_slow">90</integer>
+ 
+-- 
+2.43.0
+
