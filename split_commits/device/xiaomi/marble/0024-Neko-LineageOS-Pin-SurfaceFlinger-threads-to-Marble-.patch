@@ -1,0 +1,89 @@
+From 0788641be45c234d60090bd0883103bdf6230778 Mon Sep 17 00:00:00 2001
+From: WeiguangTWK <weiguangtwk@outlook.com>
+Date: Sat, 28 Nov 2026 20:51:32 +0800
+Subject: [PATCH] Neko LineageOS: Pin SurfaceFlinger threads to Marble's middle
+ cores
+
+The default SurfaceFlinger profiles restrict the main and RenderEngine
+threads to CPUs 0-3. Moving them to the foreground cpuset still left
+RenderEngine on the little cores for nearly all measured draw time.
+
+Create an sf-mid cpuset for CPUs 4-6 before SurfaceFlinger starts.
+Use Marble's vendor task profiles to assign SFMainPolicy and
+SFRenderEnginePolicy to it.
+
+Change-Id: Iefc5e83a36c4bd446f5ad04ad07b8f2cf0fbe667
+---
+ configs/task_profiles.json           | 28 ++++++++++++++++++++++++++++
+ device.mk                            |  5 +++++
+ rootdir/etc/init.marble.sf-cpuset.rc |  7 +++++++
+ 3 files changed, 40 insertions(+)
+ create mode 100644 configs/task_profiles.json
+ create mode 100644 rootdir/etc/init.marble.sf-cpuset.rc
+
+diff --git a/configs/task_profiles.json b/configs/task_profiles.json
+new file mode 100644
+index 0000000..964a746
+--- /dev/null
++++ b/configs/task_profiles.json
+@@ -0,0 +1,28 @@
++{
++  "Profiles": [
++    {
++      "Name": "SFMainPolicy",
++      "Actions": [
++        {
++          "Name": "JoinCgroup",
++          "Params": {
++            "Controller": "cpuset",
++            "Path": "sf-mid"
++          }
++        }
++      ]
++    },
++    {
++      "Name": "SFRenderEnginePolicy",
++      "Actions": [
++        {
++          "Name": "JoinCgroup",
++          "Params": {
++            "Controller": "cpuset",
++            "Path": "sf-mid"
++          }
++        }
++      ]
++    }
++  ]
++}
+diff --git a/device.mk b/device.mk
+index 593a3bf..cc6f625 100644
+--- a/device.mk
++++ b/device.mk
+@@ -28,6 +28,11 @@ PRODUCT_PACKAGES += \
+     fasd \
+     fasqtid
+ 
++# SurfaceFlinger CPU placement
++PRODUCT_COPY_FILES += \
++    $(LOCAL_PATH)/rootdir/etc/init.marble.sf-cpuset.rc:$(TARGET_COPY_OUT_SYSTEM)/etc/init/init.marble.sf-cpuset.rc \
++    $(LOCAL_PATH)/configs/task_profiles.json:$(TARGET_COPY_OUT_VENDOR)/etc/task_profiles.json
++
+ # Audio
+ PRODUCT_PACKAGES += \
+     firmware_aw_cali.bin_symlink
+diff --git a/rootdir/etc/init.marble.sf-cpuset.rc b/rootdir/etc/init.marble.sf-cpuset.rc
+new file mode 100644
+index 0000000..fe7d42e
+--- /dev/null
++++ b/rootdir/etc/init.marble.sf-cpuset.rc
+@@ -0,0 +1,7 @@
++# Keep SurfaceFlinger's main and RenderEngine threads on the middle cluster.
++on init
++    mkdir /dev/cpuset/sf-mid
++    copy /dev/cpuset/mems /dev/cpuset/sf-mid/mems
++    write /dev/cpuset/sf-mid/cpus 4-6
++    chown system system /dev/cpuset/sf-mid/tasks
++    chmod 0664 /dev/cpuset/sf-mid/tasks
+-- 
+2.43.0
+

@@ -1,0 +1,247 @@
+From 5c627a39b538b01033b4a3b07ad8feb4ce0523d0 Mon Sep 17 00:00:00 2001
+From: WeiguangTWK <weiguangtwk@outlook.com>
+Date: Sat, 28 Nov 2026 16:48:13 +0800
+Subject: [PATCH] Neko LineageOS: Remove extra blur from Launcher return
+ gestures
+
+Remove background blur from the predictive back scrim. When returning
+to the app drawer, that blur overlaps with the drawer's own depth blur.
+
+Skip the temporary workspace reveal blur when a swipe-up gesture settles
+on Home. Keep wallpaper depth, scrim fading, and workspace scaling, and
+preserve the default reveal behavior for other transitions.
+
+Change-Id: Iac70093f479ec2d973172de6d2ddc5cc6406fa10
+---
+ .../LauncherBackAnimationController.java      | 22 ----------
+ .../quickstep/LauncherSwipeHandlerV2.java     |  5 ++-
+ .../util/ScalingWorkspaceRevealAnim.kt        | 44 +++++++++----------
+ 3 files changed, 25 insertions(+), 46 deletions(-)
+
+diff --git a/quickstep/src/com/android/quickstep/LauncherBackAnimationController.java b/quickstep/src/com/android/quickstep/LauncherBackAnimationController.java
+index 76b2ede..6a1f4dd 100644
+--- a/quickstep/src/com/android/quickstep/LauncherBackAnimationController.java
++++ b/quickstep/src/com/android/quickstep/LauncherBackAnimationController.java
+@@ -16,7 +16,6 @@
+ 
+ package com.android.quickstep;
+ 
+-import static android.util.MathUtils.lerp;
+ import static android.view.RemoteAnimationTarget.MODE_CLOSING;
+ import static android.view.RemoteAnimationTarget.MODE_OPENING;
+ import static android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS;
+@@ -25,7 +24,6 @@ import static com.android.launcher3.AbstractFloatingView.TYPE_REBIND_SAFE;
+ import static com.android.launcher3.BaseActivity.INVISIBLE_ALL;
+ import static com.android.launcher3.BaseActivity.INVISIBLE_BY_PENDING_FLAGS;
+ import static com.android.launcher3.BaseActivity.PENDING_INVISIBLE_BY_WALLPAPER_ANIMATION;
+-import static com.android.launcher3.Flags.enableOverviewBackgroundWallpaperBlur;
+ 
+ import android.animation.Animator;
+ import android.animation.AnimatorListenerAdapter;
+@@ -59,7 +57,6 @@ import com.android.internal.policy.SystemBarUtils;
+ import com.android.internal.view.AppearanceRegion;
+ import com.android.launcher3.AbstractFloatingView;
+ import com.android.launcher3.BubbleTextView;
+-import com.android.launcher3.Flags;
+ import com.android.launcher3.LauncherState;
+ import com.android.launcher3.QuickstepTransitionManager;
+ import com.android.launcher3.R;
+@@ -96,7 +93,6 @@ public class LauncherBackAnimationController {
+     private static final float MIN_WINDOW_SCALE = 0.75f;
+     private static final float MAX_SCRIM_ALPHA_DARK = 0.8f;
+     private static final float MAX_SCRIM_ALPHA_LIGHT = 0.2f;
+-    private static final int MIN_BLUR_RADIUS_PRE_COMMIT = 10;
+ 
+     private final QuickstepTransitionManager mQuickstepTransitionManager;
+     private final Matrix mTransformMatrix = new Matrix();
+@@ -127,8 +123,6 @@ public class LauncherBackAnimationController {
+     private ValueAnimator mScrimAlphaAnimator;
+     private float mScrimAlpha;
+     private boolean mOverridingStatusBarFlags;
+-    private int mMaxBlurRadius;
+-    private int mLastBlurRadius = 0;
+ 
+     private final ComponentCallbacks mComponentCallbacks = new ComponentCallbacks() {
+         @Override
+@@ -392,7 +386,6 @@ public class LauncherBackAnimationController {
+         final float[] colorComponents = new float[] { 0f, 0f, 0f };
+         mScrimAlpha = (isDarkTheme)
+                 ? MAX_SCRIM_ALPHA_DARK : MAX_SCRIM_ALPHA_LIGHT;
+-        setBlur(mMaxBlurRadius);
+         mTransaction
+                 .setColor(mScrimLayer, colorComponents)
+                 .setAlpha(mScrimLayer, mScrimAlpha)
+@@ -419,9 +412,6 @@ public class LauncherBackAnimationController {
+         if (mScrimLayer == null) {
+             // Scrim hasn't been attached yet. Let's attach it.
+             addScrimLayer();
+-        } else {
+-            mLastBlurRadius = (int) lerp(mMaxBlurRadius, MIN_BLUR_RADIUS_PRE_COMMIT, progress);
+-            setBlur(mLastBlurRadius);
+         }
+         float screenWidth = mStartRect.width();
+         float screenHeight = mStartRect.height();
+@@ -453,10 +443,6 @@ public class LauncherBackAnimationController {
+         customizeStatusBarAppearance(top > mStatusBarHeight / 2);
+     }
+ 
+-    private void setBlur(int blurRadius) {
+-        mTransaction.setBackgroundBlurRadius(mScrimLayer, blurRadius);
+-    }
+-
+     /** Transform the target window to match the target rect. */
+     private void applyTransform(RectF targetRect, float cornerRadius) {
+         final float scale = targetRect.width() / mStartRect.width();
+@@ -558,7 +544,6 @@ public class LauncherBackAnimationController {
+                 && !mLauncher.isInState(LauncherState.ALL_APPS)) {
+             mLauncher.getDepthController().pauseBlursOnWindows(false);
+         }
+-        mLastBlurRadius = 0;
+     }
+ 
+     private void startTransitionAnimations(BackAnimState backAnim) {
+@@ -572,7 +557,6 @@ public class LauncherBackAnimationController {
+             float value = (Float) animation.getAnimatedValue();
+             if (mScrimLayer != null && mScrimLayer.isValid()) {
+                 mTransaction.setAlpha(mScrimLayer, value * mScrimAlpha);
+-                setBlur((int) lerp(mLastBlurRadius, 0, 1f - value));
+                 applyTransaction();
+             }
+         });
+@@ -596,12 +580,6 @@ public class LauncherBackAnimationController {
+                 : 0;
+         mWindowScaleStartCornerRadius = QuickStepContract.getWindowCornerRadius(mLauncher);
+         mStatusBarHeight = SystemBarUtils.getStatusBarHeight(mLauncher);
+-        if (Flags.allAppsBlur() || enableOverviewBackgroundWallpaperBlur()) {
+-            mMaxBlurRadius = mLauncher.getResources().getDimensionPixelSize(
+-                    R.dimen.max_depth_blur_radius_enhanced);
+-        } else {
+-            mMaxBlurRadius = mLauncher.getResources().getInteger(R.integer.max_depth_blur_radius);
+-        }
+     }
+ 
+     /**
+diff --git a/quickstep/src/com/android/quickstep/LauncherSwipeHandlerV2.java b/quickstep/src/com/android/quickstep/LauncherSwipeHandlerV2.java
+index a0192b7..299e9e2 100644
+--- a/quickstep/src/com/android/quickstep/LauncherSwipeHandlerV2.java
++++ b/quickstep/src/com/android/quickstep/LauncherSwipeHandlerV2.java
+@@ -340,7 +340,7 @@ public class LauncherSwipeHandlerV2 extends AbsSwipeUpHandler<
+             if (mContainer != null) {
+                 new ScalingWorkspaceRevealAnim(mContainer, mSiblingAnimation,
+                         getWindowTargetRect(), true /* playAlphaReveal */,
+-                        true /* playBlur */).start();
++                        true /* playBlur */, false /* playRevealBlur */).start();
+             }
+         }
+ 
+@@ -384,7 +384,8 @@ public class LauncherSwipeHandlerV2 extends AbsSwipeUpHandler<
+             if (mContainer != null) {
+                 new ScalingWorkspaceRevealAnim(
+                         mContainer, null /* siblingAnimation */, null /* windowTargetRect */,
+-                        true /* playAlphaReveal */, true /* playBlur */).start();
++                        true /* playAlphaReveal */, true /* playBlur */,
++                        false /* playRevealBlur */).start();
+             }
+         }
+     }
+diff --git a/quickstep/src/com/android/quickstep/util/ScalingWorkspaceRevealAnim.kt b/quickstep/src/com/android/quickstep/util/ScalingWorkspaceRevealAnim.kt
+index 7aec25f..1dffc52 100644
+--- a/quickstep/src/com/android/quickstep/util/ScalingWorkspaceRevealAnim.kt
++++ b/quickstep/src/com/android/quickstep/util/ScalingWorkspaceRevealAnim.kt
+@@ -57,12 +57,13 @@ const val TAG = "ScalingWorkspaceRevealAnim"
+  * Creates an animation where the workspace and hotseat fade in while revealing from the center of
+  * the screen outwards radially. This is used in conjunction with the swipe up to home animation.
+  */
+-class ScalingWorkspaceRevealAnim(
++class ScalingWorkspaceRevealAnim @JvmOverloads constructor(
+     private val launcher: QuickstepLauncher,
+     siblingAnimation: RectFSpringAnim?,
+     windowTargetRect: RectF?,
+     playAlphaReveal: Boolean = true,
+     playBlur: Boolean = true,
++    playRevealBlur: Boolean = true,
+ ) {
+     companion object {
+         private const val FADE_DURATION_MS = 200L
+@@ -91,8 +92,9 @@ class ScalingWorkspaceRevealAnim(
+ 
+     private val animation = PendingAnimation(SCALE_DURATION_MS)
+     private var blurLayer: SurfaceControl? = null
+-    private var surfaceTransactionApplier: SurfaceTransactionApplier =
++    private val surfaceTransactionApplier by lazy {
+         SurfaceTransactionApplier(launcher.dragLayer)
++    }
+ 
+     init {
+         // Make sure the starting state is right for the animation.
+@@ -110,7 +112,7 @@ class ScalingWorkspaceRevealAnim(
+             LauncherState.BACKGROUND_APP,
+             setupConfig,
+         )
+-        if (playBlur) {
++        if (playBlur && playRevealBlur && Flags.blurredHomeAnimation()) {
+             addBlurLayer()
+         }
+ 
+@@ -176,7 +178,7 @@ class ScalingWorkspaceRevealAnim(
+             // Match the Wallpaper depth to the rest of the content.
+             depthController = (launcher as? QuickstepLauncher)?.depthController
+             transitionConfig.setInterpolator(StateAnimationConfig.ANIM_DEPTH, SCALE_INTERPOLATOR)
+-            depthController?.pauseBlursOnWindows(true) // Blurring is handled by the scrim layer.
++            depthController?.pauseBlursOnWindows(true)
+             depthController?.stateDepth?.value = LauncherState.BACKGROUND_APP.getDepth(launcher)
+             depthController?.setStateWithAnimation(
+                 LauncherState.NORMAL,
+@@ -184,23 +186,24 @@ class ScalingWorkspaceRevealAnim(
+                 animation,
+             )
+ 
+-            // Add a blur animation to the scrim layer.
+-            var maxBlurRadius =
+-                launcher.resources.getDimensionPixelSize(
+-                    if (Flags.allAppsBlur() || Flags.enableOverviewBackgroundWallpaperBlur()) {
+-                        R.dimen.max_depth_blur_radius_enhanced
+-                    } else {
+-                        R.integer.max_depth_blur_radius
+-                    }
+-                )
+-            val blurAnimator = ValueAnimator.ofFloat(1f, 0f)
+-            blurAnimator.setInterpolator(BLUR_INTERPOLATOR)
+-            blurAnimator.addUpdateListener {
+-                applyBlur(maxBlurRadius * blurAnimator.animatedValue as Float)
++            if (blurLayer != null) {
++                val maxBlurRadius =
++                    launcher.resources.getDimensionPixelSize(
++                        if (Flags.allAppsBlur() || Flags.enableOverviewBackgroundWallpaperBlur()) {
++                            R.dimen.max_depth_blur_radius_enhanced
++                        } else {
++                            R.integer.max_depth_blur_radius
++                        }
++                    )
++                val blurAnimator = ValueAnimator.ofFloat(1f, 0f)
++                blurAnimator.setInterpolator(BLUR_INTERPOLATOR)
++                blurAnimator.addUpdateListener {
++                    applyBlur(maxBlurRadius * blurAnimator.animatedValue as Float)
++                }
++                animation.add(blurAnimator)
+             }
+-            animation.add(blurAnimator)
+ 
+-            // Make sure that the contrast scrim animates correctly (alongside the blur) if needed.
++            // Fade the contrast scrim even when the reveal blur layer is skipped.
+             transitionConfig.setInterpolator(
+                 StateAnimationConfig.ANIM_SCRIM_FADE,
+                 BLUR_INTERPOLATOR,
+@@ -314,9 +317,6 @@ class ScalingWorkspaceRevealAnim(
+     }
+ 
+     private fun addBlurLayer() {
+-        if (!Flags.blurredHomeAnimation()) {
+-            return
+-        }
+         val parent = launcher.dragLayer.viewRootImpl?.surfaceControl ?: return
+         if (!parent.isValid) {
+             Log.e(TAG, "Parent surface is not ready at the moment. Can't apply blur.")
+-- 
+2.43.0
+

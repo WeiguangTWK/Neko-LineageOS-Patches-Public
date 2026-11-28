@@ -1,0 +1,91 @@
+From c0deb57b5872d63e64889f6e6755b947cdc8e73b Mon Sep 17 00:00:00 2001
+From: WeiguangTWK <weiguangtwk@outlook.com>
+Date: Sat, 28 Nov 2026 16:37:23 +0800
+Subject: [PATCH] Neko LineageOS: Select Kawase2 through device-scoped release
+ flags
+
+Add a Marble-specific bp4a aconfig value set and include it through
+PRODUCT_RELEASE_CONFIG_MAPS.
+
+Disable window_blur_kawase2_fix_aliasing as a read-only flag. With
+window_blur_kawase2 enabled by the inherited release configuration,
+SurfaceFlinger selects KawaseDualFilter
+
+Change-Id: Ie863e6c02cb3fd0940c7db572bbcf18871b215cd
+---
+ aconfig/Android.bp                                   | 12 ++++++++++++
+ aconfig/release_config_map.textproto                 |  5 +++++
+ aconfig/release_configs/bp4a.textproto               |  2 ++
+ ...w_blur_kawase2_fix_aliasing_flag_values.textproto |  6 ++++++
+ lineage_marble.mk                                    |  2 ++
+ 5 files changed, 27 insertions(+)
+ create mode 100644 aconfig/Android.bp
+ create mode 100644 aconfig/release_config_map.textproto
+ create mode 100644 aconfig/release_configs/bp4a.textproto
+ create mode 100644 aconfig/window_blur_kawase2_fix_aliasing_flag_values.textproto
+
+diff --git a/aconfig/Android.bp b/aconfig/Android.bp
+new file mode 100644
+index 0000000..26df523
+--- /dev/null
++++ b/aconfig/Android.bp
+@@ -0,0 +1,12 @@
++// SPDX-License-Identifier: Apache-2.0
++
++aconfig_values {
++    name: "aconfig-values-marble-bp4a-surfaceflinger",
++    package: "com.android.graphics.surfaceflinger.flags",
++    srcs: ["window_blur_kawase2_fix_aliasing_flag_values.textproto"],
++}
++
++aconfig_value_set {
++    name: "aconfig_value_set-marble-bp4a",
++    values: ["aconfig-values-marble-bp4a-surfaceflinger"],
++}
+diff --git a/aconfig/release_config_map.textproto b/aconfig/release_config_map.textproto
+new file mode 100644
+index 0000000..ba1073f
+--- /dev/null
++++ b/aconfig/release_config_map.textproto
+@@ -0,0 +1,5 @@
++default_containers: "system"
++default_containers: "system_ext"
++default_containers: "product"
++default_containers: "vendor"
++
+diff --git a/aconfig/release_configs/bp4a.textproto b/aconfig/release_configs/bp4a.textproto
+new file mode 100644
+index 0000000..2429efd
+--- /dev/null
++++ b/aconfig/release_configs/bp4a.textproto
+@@ -0,0 +1,2 @@
++name: "bp4a"
++aconfig_value_sets: "//device/xiaomi/marble:aconfig_value_set-marble-bp4a"
+diff --git a/aconfig/window_blur_kawase2_fix_aliasing_flag_values.textproto b/aconfig/window_blur_kawase2_fix_aliasing_flag_values.textproto
+new file mode 100644
+index 0000000..ddf5f50
+--- /dev/null
++++ b/aconfig/window_blur_kawase2_fix_aliasing_flag_values.textproto
+@@ -0,0 +1,6 @@
++flag_value {
++    package: "com.android.graphics.surfaceflinger.flags"
++    name: "window_blur_kawase2_fix_aliasing"
++    state: DISABLED
++    permission: READ_ONLY
++}
+diff --git a/lineage_marble.mk b/lineage_marble.mk
+index 21cfc3d..3a29883 100644
+--- a/lineage_marble.mk
++++ b/lineage_marble.mk
+@@ -16,6 +16,8 @@ PRODUCT_MANUFACTURER := Xiaomi
+ PRODUCT_BRAND := POCO
+ PRODUCT_MODEL := 23049PCD8G
+ 
++PRODUCT_RELEASE_CONFIG_MAPS += device/xiaomi/marble/aconfig/release_config_map.textproto
++
+ PRODUCT_BUILD_PROP_OVERRIDES += \
+     BuildFlavor=marble_global-$(TARGET_BUILD_VARIANT) \
+     BuildDesc="marble_global-user 15 AQ3A.250226.002 OS3.0.4.0.VMRMIXM release-keys" \
+-- 
+2.43.0
+

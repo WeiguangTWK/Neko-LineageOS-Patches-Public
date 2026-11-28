@@ -1,0 +1,127 @@
+From 6f3886fc28ae166f6a8d125fd141b244ae7005a7 Mon Sep 17 00:00:00 2001
+From: WeiguangTWK <weiguangtwk@outlook.com>
+Date: Sat, 28 Nov 2026 16:48:13 +0800
+Subject: [PATCH] Neko LineageOS: Remove predictive back scrim blur
+
+The predictive back scrim applies background blur over Launcher.
+When returning to the app drawer, this overlaps with the drawer's
+depth blur and adds another filtering pass during the animation.
+
+Remove background blur radius updates from scrim creation, gesture
+progress, and transition fade-out.
+
+Delete the associated radius state, resource loading, helper method,
+and unused imports. This reduces background filtering work during
+predictive back previews and transitions.
+
+Change-Id: I88f08a18bab0a3935faa1a1ad0780a04e960fe35
+---
+ .../LauncherBackAnimationController.java      | 22 -------------------
+ 1 file changed, 22 deletions(-)
+
+diff --git a/quickstep/src/com/android/quickstep/LauncherBackAnimationController.java b/quickstep/src/com/android/quickstep/LauncherBackAnimationController.java
+index 76b2ede..6a1f4dd 100644
+--- a/quickstep/src/com/android/quickstep/LauncherBackAnimationController.java
++++ b/quickstep/src/com/android/quickstep/LauncherBackAnimationController.java
+@@ -16,7 +16,6 @@
+ 
+ package com.android.quickstep;
+ 
+-import static android.util.MathUtils.lerp;
+ import static android.view.RemoteAnimationTarget.MODE_CLOSING;
+ import static android.view.RemoteAnimationTarget.MODE_OPENING;
+ import static android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS;
+@@ -25,7 +24,6 @@ import static com.android.launcher3.AbstractFloatingView.TYPE_REBIND_SAFE;
+ import static com.android.launcher3.BaseActivity.INVISIBLE_ALL;
+ import static com.android.launcher3.BaseActivity.INVISIBLE_BY_PENDING_FLAGS;
+ import static com.android.launcher3.BaseActivity.PENDING_INVISIBLE_BY_WALLPAPER_ANIMATION;
+-import static com.android.launcher3.Flags.enableOverviewBackgroundWallpaperBlur;
+ 
+ import android.animation.Animator;
+ import android.animation.AnimatorListenerAdapter;
+@@ -59,7 +57,6 @@ import com.android.internal.policy.SystemBarUtils;
+ import com.android.internal.view.AppearanceRegion;
+ import com.android.launcher3.AbstractFloatingView;
+ import com.android.launcher3.BubbleTextView;
+-import com.android.launcher3.Flags;
+ import com.android.launcher3.LauncherState;
+ import com.android.launcher3.QuickstepTransitionManager;
+ import com.android.launcher3.R;
+@@ -96,7 +93,6 @@ public class LauncherBackAnimationController {
+     private static final float MIN_WINDOW_SCALE = 0.75f;
+     private static final float MAX_SCRIM_ALPHA_DARK = 0.8f;
+     private static final float MAX_SCRIM_ALPHA_LIGHT = 0.2f;
+-    private static final int MIN_BLUR_RADIUS_PRE_COMMIT = 10;
+ 
+     private final QuickstepTransitionManager mQuickstepTransitionManager;
+     private final Matrix mTransformMatrix = new Matrix();
+@@ -127,8 +123,6 @@ public class LauncherBackAnimationController {
+     private ValueAnimator mScrimAlphaAnimator;
+     private float mScrimAlpha;
+     private boolean mOverridingStatusBarFlags;
+-    private int mMaxBlurRadius;
+-    private int mLastBlurRadius = 0;
+ 
+     private final ComponentCallbacks mComponentCallbacks = new ComponentCallbacks() {
+         @Override
+@@ -392,7 +386,6 @@ public class LauncherBackAnimationController {
+         final float[] colorComponents = new float[] { 0f, 0f, 0f };
+         mScrimAlpha = (isDarkTheme)
+                 ? MAX_SCRIM_ALPHA_DARK : MAX_SCRIM_ALPHA_LIGHT;
+-        setBlur(mMaxBlurRadius);
+         mTransaction
+                 .setColor(mScrimLayer, colorComponents)
+                 .setAlpha(mScrimLayer, mScrimAlpha)
+@@ -419,9 +412,6 @@ public class LauncherBackAnimationController {
+         if (mScrimLayer == null) {
+             // Scrim hasn't been attached yet. Let's attach it.
+             addScrimLayer();
+-        } else {
+-            mLastBlurRadius = (int) lerp(mMaxBlurRadius, MIN_BLUR_RADIUS_PRE_COMMIT, progress);
+-            setBlur(mLastBlurRadius);
+         }
+         float screenWidth = mStartRect.width();
+         float screenHeight = mStartRect.height();
+@@ -453,10 +443,6 @@ public class LauncherBackAnimationController {
+         customizeStatusBarAppearance(top > mStatusBarHeight / 2);
+     }
+ 
+-    private void setBlur(int blurRadius) {
+-        mTransaction.setBackgroundBlurRadius(mScrimLayer, blurRadius);
+-    }
+-
+     /** Transform the target window to match the target rect. */
+     private void applyTransform(RectF targetRect, float cornerRadius) {
+         final float scale = targetRect.width() / mStartRect.width();
+@@ -558,7 +544,6 @@ public class LauncherBackAnimationController {
+                 && !mLauncher.isInState(LauncherState.ALL_APPS)) {
+             mLauncher.getDepthController().pauseBlursOnWindows(false);
+         }
+-        mLastBlurRadius = 0;
+     }
+ 
+     private void startTransitionAnimations(BackAnimState backAnim) {
+@@ -572,7 +557,6 @@ public class LauncherBackAnimationController {
+             float value = (Float) animation.getAnimatedValue();
+             if (mScrimLayer != null && mScrimLayer.isValid()) {
+                 mTransaction.setAlpha(mScrimLayer, value * mScrimAlpha);
+-                setBlur((int) lerp(mLastBlurRadius, 0, 1f - value));
+                 applyTransaction();
+             }
+         });
+@@ -596,12 +580,6 @@ public class LauncherBackAnimationController {
+                 : 0;
+         mWindowScaleStartCornerRadius = QuickStepContract.getWindowCornerRadius(mLauncher);
+         mStatusBarHeight = SystemBarUtils.getStatusBarHeight(mLauncher);
+-        if (Flags.allAppsBlur() || enableOverviewBackgroundWallpaperBlur()) {
+-            mMaxBlurRadius = mLauncher.getResources().getDimensionPixelSize(
+-                    R.dimen.max_depth_blur_radius_enhanced);
+-        } else {
+-            mMaxBlurRadius = mLauncher.getResources().getInteger(R.integer.max_depth_blur_radius);
+-        }
+     }
+ 
+     /**
+-- 
+2.43.0
+

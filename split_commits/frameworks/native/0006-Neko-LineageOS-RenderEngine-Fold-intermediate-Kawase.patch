@@ -1,0 +1,82 @@
+From cd1913f1af2e30e3801162f1fa3581724c7108b8 Mon Sep 17 00:00:00 2001
+From: WeiguangTWK <weiguangtwk@outlook.com>
+Date: Sat, 28 Nov 2026 16:43:45 +0800
+Subject: [PATCH] Neko LineageOS: [RenderEngine] Fold intermediate Kawase2
+ upsampling
+
+Kawase2 performs an intermediate unfiltered upscale before its final
+five-sample blur pass. This adds a render-target write and drawing work
+to the composition path.
+
+Feed the deepest texture directly into the final blur through an input
+shader. Reuse the existing interpolation effect to blend adjacent
+levels when the filter depth is fractional.
+
+This removes one intermediate draw at the deepest filter level while
+retaining the quarter-resolution output and final five-sample filter.
+
+Change-Id: Ibabf526230aa91ca613fa71abdccf3a6ed9088c6
+---
+ .../skia/filters/KawaseBlurDualFilter.cpp     | 26 ++++++++++++++++++-
+ .../skia/filters/KawaseBlurDualFilter.h       |  1 +
+ 2 files changed, 26 insertions(+), 1 deletion(-)
+
+diff --git a/libs/renderengine/skia/filters/KawaseBlurDualFilter.cpp b/libs/renderengine/skia/filters/KawaseBlurDualFilter.cpp
+index 2475d04..3227c17 100644
+--- a/libs/renderengine/skia/filters/KawaseBlurDualFilter.cpp
++++ b/libs/renderengine/skia/filters/KawaseBlurDualFilter.cpp
+@@ -96,6 +96,7 @@ const SkString kEffectSource_KawaseBlurDualFilter_HighSampleBlurEffect(R"(
+ 
+ KawaseBlurDualFilter::KawaseBlurDualFilter(RuntimeEffectManager& effectManager)
+       : BlurFilter(effectManager) {
++    mInterpolationEffect = effectManager.mKnownEffects[kBlurFilter_MixEffect];
+     mLowSampleBlurEffect = effectManager.mKnownEffects[kKawaseBlurDualFilter_LowSampleBlurEffect];
+     mHighSampleBlurEffect = effectManager.mKnownEffects[kKawaseBlurDualFilter_HighSampleBlurEffect];
+ }
+@@ -202,7 +203,30 @@ sk_sp<SkImage> KawaseBlurDualFilter::generate(SkiaGpuContext* context, const uin
+         blurInto(surfaces[i + 1], surfaces[i]->makeTemporaryImage(), kWeights[1 + i] * step, 1.0f,
+                  i == 0 ? mLowSampleBlurEffect : mHighSampleBlurEffect);
+     }
+-    // Finally blur+upscale back to our original size.
++    // Fold the unfiltered intermediate upscale into the final blur's input shader.
++    if (filterPasses == 2) {
++        auto makeInputShader = [&](const sk_sp<SkSurface>& surface) {
++            auto image = surface->makeTemporaryImage();
++            const float scale = static_cast<float>(surfaces[0]->width()) / image->width();
++            const SkMatrix matrix = SkMatrix::Scale(scale, scale);
++            return image->makeShader(SkTileMode::kClamp, SkTileMode::kClamp,
++                                     SkSamplingOptions(SkFilterMode::kLinear, SkMipmapMode::kNone),
++                                     matrix);
++        };
++        auto inputShader = makeInputShader(surfaces[2]);
++        const float alpha = std::min(1.0f, filterDepth - 1.0f);
++        if (alpha < 1.0f) {
++            SkRuntimeShaderBuilder mixBuilder(mInterpolationEffect);
++            mixBuilder.child("originalInput") = makeInputShader(surfaces[1]);
++            mixBuilder.child("blurredInput") = std::move(inputShader);
++            mixBuilder.uniform("mixFactor") = alpha;
++            inputShader = mixBuilder.makeShader(nullptr);
++        }
++        blurInto(surfaces[0], std::move(inputShader), kWeights[4] * step, 1.0f,
++                 mLowSampleBlurEffect);
++        return surfaces[0]->makeTemporaryImage();
++    }
++    // Finally blur+upscale back to our original size for the shallower filter levels.
+     for (int i = filterPasses - 1; i >= 0; i--) {
+         blurInto(surfaces[i], surfaces[i + 1]->makeTemporaryImage(), kWeights[4 - i] * step,
+                  std::min(1.0f, filterDepth - i), mLowSampleBlurEffect);
+diff --git a/libs/renderengine/skia/filters/KawaseBlurDualFilter.h b/libs/renderengine/skia/filters/KawaseBlurDualFilter.h
+index 985f5e3..3d17dde 100644
+--- a/libs/renderengine/skia/filters/KawaseBlurDualFilter.h
++++ b/libs/renderengine/skia/filters/KawaseBlurDualFilter.h
+@@ -43,6 +43,7 @@ public:
+                             const sk_sp<SkImage> blurInput, const SkRect& blurRect) const override;
+ 
+ private:
++    sk_sp<SkRuntimeEffect> mInterpolationEffect;
+     sk_sp<SkRuntimeEffect> mLowSampleBlurEffect;
+     sk_sp<SkRuntimeEffect> mHighSampleBlurEffect;
+ 
+-- 
+2.43.0
+
