@@ -1,0 +1,35 @@
+From a2d60c54bd7680ff1658fefe83409950a0a72228 Mon Sep 17 00:00:00 2001
+From: WeiguangTWK <weiguangtwk@outlook.com>
+Date: Mon, 23 Nov 2026 11:16:14 +0800
+Subject: [PATCH] Neko LineageOS: Allow sensor notifier extensions to declare
+ link dependencies
+
+Change-Id: I7de0dfa3f045088e94643796284b2a654207eaba
+---
+ sensors/sensor-notifier/Android.bp | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/sensors/sensor-notifier/Android.bp b/sensors/sensor-notifier/Android.bp
+index d6a2f88..9fc440a 100644
+--- a/sensors/sensor-notifier/Android.bp
++++ b/sensors/sensor-notifier/Android.bp
+@@ -39,7 +39,15 @@ cc_binary {
+         "libhidlbase",
+         "libutils",
+         "android.frameworks.sensorservice@1.0",
+-    ],
++    ] + select(soong_config_variable("xiaomi_sm8450_sensor_notifier", "extension_shared_libs"), {
++        any @ libs: libs,
++        default: [],
++    }),
++
++    static_libs: select(soong_config_variable("xiaomi_sm8450_sensor_notifier", "extension_static_libs"), {
++        any @ libs: libs,
++        default: [],
++    }),
+ 
+     whole_static_libs: select(soong_config_variable("xiaomi_sm8450_sensor_notifier", "extension_lib"), {
+         any @ extension_lib: [
+-- 
+2.43.0
+

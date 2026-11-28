@@ -1,0 +1,743 @@
+From 878cc686e523948a07e9fb7c87acb2bd166f4ceb Mon Sep 17 00:00:00 2001
+From: WeiguangTWK <weiguangtwk@outlook.com>
+Date: Mon, 23 Nov 2026 11:52:51 +0800
+Subject: [PATCH] Neko LineageOS: Compensate screen leakage in Marble's ambient
+ light readings
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Estimate OLED light reaching the under-display sensor from a
+post-processed CWB region. Use a per-pixel power curve, spatial weights,
+and panel-dependent RGB calibration with a low-code correction.
+
+Subtract the estimate before forwarding factory.y to SSC. Apply
+compensation at panel levels 208–740, limit capture to four frames per
+second, and fall back to the original reading when no fresh frame
+matches the current backlight.
+
+Change-Id: I0c3f18fd14f96bfcaf1010ea32d6efdca7df961e
+---
+ BoardConfig.mk                            |   2 +
+ device.mk                                 |   7 +
+ light/Android.bp                          |   7 +
+ light/CwbLightCompensation.cpp            | 433 ++++++++++++++++++++++
+ light/CwbLightCompensation.h              |  13 +
+ light/RawLightNotifier.cpp                |  91 +++--
+ light/RawLightNotifier.h                  |   2 +-
+ sepolicy/vendor/vendor_sensor_notifier.te |   6 +
+ 8 files changed, 538 insertions(+), 23 deletions(-)
+ create mode 100644 light/CwbLightCompensation.cpp
+ create mode 100644 light/CwbLightCompensation.h
+ create mode 100644 sepolicy/vendor/vendor_sensor_notifier.te
+
+diff --git a/BoardConfig.mk b/BoardConfig.mk
+index 9e7ea55..2eec580 100644
+--- a/BoardConfig.mk
++++ b/BoardConfig.mk
+@@ -18,6 +18,8 @@ include vendor/xiaomi/marble/BoardConfigVendor.mk
+ 
+ DEVICE_PATH := device/xiaomi/marble
+ 
++BOARD_VENDOR_SEPOLICY_DIRS += $(DEVICE_PATH)/sepolicy/vendor
++
+ # Assert
+ TARGET_OTA_ASSERT_DEVICE := marble,marblein
+ 
+diff --git a/device.mk b/device.mk
+index 5a395e6..593a3bf 100644
+--- a/device.mk
++++ b/device.mk
+@@ -39,6 +39,13 @@ PRODUCT_COPY_FILES += \
+ 
+ # Light
+ $(call soong_config_set,xiaomi_sm8450_sensor_notifier,extension_lib,//device/xiaomi/marble:libsensor-notifier-ext-light)
++$(call soong_config_set_string_list,xiaomi_sm8450_sensor_notifier,extension_shared_libs, \
++    android.hardware.common-V2-ndk \
++    libbinder_ndk \
++    libcutils \
++    libui \
++    //vendor/qcom/opensource/commonsys-intf/display:vendor.qti.hardware.display.config-V5-ndk)
++$(call soong_config_set_string_list,xiaomi_sm8450_sensor_notifier,extension_static_libs,libaidlcommonsupport)
+ 
+ # Overlay
+ PRODUCT_PACKAGES += \
+diff --git a/light/Android.bp b/light/Android.bp
+index 607d448..3878e53 100644
+--- a/light/Android.bp
++++ b/light/Android.bp
+@@ -2,16 +2,23 @@ cc_library_static {
+     name: "libsensor-notifier-ext-light",
+     vendor: true,
+     srcs: [
++        "CwbLightCompensation.cpp",
+         "RawLightNotifier.cpp",
+         "SensorNotifierExt.cpp",
+     ],
++    static_libs: ["libaidlcommonsupport"],
+     shared_libs: [
++        "android.hardware.common-V2-ndk",
+         "libbase",
++        "libbinder_ndk",
++        "libui",
+         "libutils",
+         "android.frameworks.sensorservice@1.0",
++        "//vendor/qcom/opensource/commonsys-intf/display:vendor.qti.hardware.display.config-V5-ndk",
+     ],
+     header_libs: [
+         "generated_kernel_headers",
++        "libhardware_headers",
+         "//device/xiaomi/sm8450-common:xiaomi_sm8450_sensor_notifier_headers",
+     ],
+ }
+diff --git a/light/CwbLightCompensation.cpp b/light/CwbLightCompensation.cpp
+new file mode 100644
+index 0000000..7012724
+--- /dev/null
++++ b/light/CwbLightCompensation.cpp
+@@ -0,0 +1,433 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#define LOG_TAG "MarbleCwb"
++
++#include "CwbLightCompensation.h"
++
++#include <aidl/vendor/qti/hardware/display/config/BnDisplayConfigCallback.h>
++#include <aidl/vendor/qti/hardware/display/config/IDisplayConfig.h>
++#include <aidlcommonsupport/NativeHandle.h>
++#include <android-base/logging.h>
++#include <android-base/unique_fd.h>
++#include <android/binder_manager.h>
++#include <android/binder_process.h>
++#include <display/drm/mi_disp.h>
++#include <fcntl.h>
++#include <hardware/gralloc.h>
++#include <sys/ioctl.h>
++#include <ui/GraphicBuffer.h>
++#include <utils/SystemClock.h>
++
++#include <algorithm>
++#include <array>
++#include <atomic>
++#include <cmath>
++#include <iterator>
++#include <mutex>
++#include <string>
++#include <thread>
++
++namespace {
++
++namespace config = aidl::vendor::qti::hardware::display::config;
++using aidl::android::hardware::common::NativeHandle;
++using android::elapsedRealtimeNano;
++using ndk::ScopedAStatus;
++
++constexpr int kLeft = 697;
++constexpr int kTop = 3;
++constexpr int kSize = 96;
++std::atomic_bool pending{false};
++
++constexpr auto kDisplayFeatureDevice = "/dev/mi_display/disp_feature";
++// One writeback per 250 ms at most, with room for completion before expiration.
++constexpr int64_t kCaptureIntervalNs = 250000000;
++constexpr int64_t kMaxFrameAgeNs = 500000000;
++
++struct ScreenEstimate {
++    uint32_t panel;
++    int64_t requestNs;
++    int64_t doneNs;
++    double screenY;
++};
++
++struct CompensationState {
++    std::mutex mutex;
++    bool screenOn = false;
++    uint64_t generation = 0;
++    int64_t lastRequestNs = 0;
++    std::optional<uint32_t> panel;
++    std::optional<ScreenEstimate> estimate;
++
++    void invalidate() {
++        ++generation;
++        estimate.reset();
++    }
++};
++
++CompensationState compensation;
++
++bool panelMatches(int fd, uint32_t expected) {
++    disp_brightness_req brightness{};
++    brightness.base.disp_id = MI_DISP_PRIMARY;
++    return ioctl(fd, MI_DISP_IOCTL_GET_BRIGHTNESS, &brightness) == 0 &&
++           brightness.brightness == expected;
++}
++
++bool beginCapture(uint64_t generation, int64_t requestNs) {
++    std::lock_guard lock(compensation.mutex);
++    if (generation != compensation.generation) return false;
++    compensation.lastRequestNs = requestNs;
++    return true;
++}
++
++void updateEstimate(uint64_t generation, std::optional<ScreenEstimate> estimate) {
++    std::lock_guard lock(compensation.mutex);
++    if (generation == compensation.generation) {
++        compensation.estimate = estimate;
++    }
++}
++
++// Marble dark-cabinet calibration. The RGB weights use normalized CWB codes.
++using Rgb = std::array<double, 3>;
++struct BrightnessWeights {
++    uint32_t panel;
++    Rgb rgb;
++};
++constexpr BrightnessWeights kBrightnessWeights[] = {
++    {86, {4.04447525, 13.52501030, 2.42078913}},
++    {331, {13.76157481, 50.40901134, 7.22633725}},
++    {740, {26.67181661, 104.52584452, 13.22465987}},
++};
++constexpr double kCodeExponent = 2.07;
++constexpr double kBlackCode = 0.5;
++// Integrated weights of the regions bounded by radii 18, 34 and 47 pixels.
++constexpr std::array<double, 3> kRingWeights{0.65373512, 0.11093078, 0.17079150};
++
++std::optional<Rgb> weightsForPanel(uint32_t panel) {
++    if (panel < kBrightnessWeights[0].panel) return std::nullopt;
++    for (size_t i = 1; i < std::size(kBrightnessWeights); ++i) {
++        const auto& high = kBrightnessWeights[i];
++        if (panel > high.panel) continue;
++        const auto& low = kBrightnessWeights[i - 1];
++        const double fraction = static_cast<double>(panel - low.panel) / (high.panel - low.panel);
++        Rgb weights{};
++        for (size_t channel = 0; channel < weights.size(); ++channel) {
++            weights[channel] = low.rgb[channel] + fraction * (high.rgb[channel] - low.rgb[channel]);
++        }
++        return weights;
++    }
++    return std::nullopt;
++}
++
++const std::array<double, 256>& linearizedCodes() {
++    static const auto lut = [] {
++        std::array<double, 256> values{};
++        const double black = std::pow(kBlackCode / 255.0, kCodeExponent);
++        for (size_t code = 0; code < values.size(); ++code) {
++            values[code] = std::pow(code / 255.0, kCodeExponent) - black;
++        }
++        return values;
++    }();
++    return lut;
++}
++
++// Low-code residual fit from the panel 331 and 740 calibration runs.
++struct LowCodeWeights {
++    double rgb;
++    double neutral;
++};
++
++constexpr LowCodeWeights kLowCodeStartWeights{0.0221859980, 0.1203875283};
++constexpr LowCodeWeights kLowCodeEndWeights{0.0273959799, 0.0613329813};
++constexpr uint32_t kLowCodeMinPanel = 331;
++constexpr uint32_t kMaxCompensatedPanel = 740;
++constexpr uint32_t kMinCompensatedPanel = 208;
++// Keep a margin below the measured/predicted ratios of the pale controls.
++constexpr double kLeakageScale = 0.92;
++// The panel 208 dark controls support a smaller low-code term than at 331.
++constexpr double kLowBacklightScale = 0.60;
++
++bool isCalibratedPanel(uint32_t panel) {
++    return panel >= kMinCompensatedPanel && panel <= kMaxCompensatedPanel;
++}
++
++LowCodeWeights lowCodeWeightsForPanel(uint32_t panel) {
++    panel = std::max(panel, kLowCodeMinPanel);
++    const double fraction =
++        static_cast<double>(panel - kLowCodeMinPanel) / (kMaxCompensatedPanel - kLowCodeMinPanel);
++    return LowCodeWeights{
++        kLowCodeStartWeights.rgb + fraction * (kLowCodeEndWeights.rgb - kLowCodeStartWeights.rgb),
++        kLowCodeStartWeights.neutral +
++            fraction * (kLowCodeEndWeights.neutral - kLowCodeStartWeights.neutral),
++    };
++}
++
++const std::array<double, 256>& lowCodeCurve() {
++    static const auto lut = [] {
++        std::array<double, 256> values{};
++        constexpr size_t kFirstCode = 1;
++        constexpr size_t kEndCode = 80;
++        for (size_t code = kFirstCode + 1; code < kEndCode; ++code) {
++            const double z = static_cast<double>(code - kFirstCode) / (kEndCode - kFirstCode);
++            values[code] = z * std::sqrt(z) * (1.0 - z);
++        }
++        return values;
++    }();
++    return lut;
++}
++
++size_t ringForPixel(int x, int y) {
++    // Twice the offset from the sensor center, measured to the pixel center.
++    const int dx = 2 * x + 1 - kSize;
++    const int dy = 2 * y + 1 - kSize;
++    const int r2 = dx * dx + dy * dy;
++    if (r2 < 36 * 36) return 0;
++    if (r2 < 68 * 68) return 1;
++    if (r2 < 94 * 94) return 2;
++    return kRingWeights.size();
++}
++
++class CaptureCallback : public config::BnDisplayConfigCallback {
++  public:
++    CaptureCallback(android::sp<android::GraphicBuffer> buffer, int64_t requestNs,
++                    uint32_t panel, uint64_t generation, android::base::unique_fd displayFd)
++        : mBuffer(std::move(buffer)),
++          mRequestNs(requestNs),
++          mPanel(panel),
++          mGeneration(generation),
++          mDisplayFd(std::move(displayFd)) {}
++
++    ScopedAStatus notifyCWBBufferDone(int32_t error, const NativeHandle&) override {
++        const auto doneNs = elapsedRealtimeNano();
++        std::optional<ScreenEstimate> estimate;
++        if (error == 0) {
++            const auto screenY = readPixels();
++            if (screenY && panelMatches(mDisplayFd.get(), mPanel)) {
++                estimate = ScreenEstimate{mPanel, mRequestNs, doneNs, *screenY};
++            }
++        } else {
++            LOG(DEBUG) << "CWB completion failed: " << error;
++        }
++        updateEstimate(mGeneration, estimate);
++        pending = false;
++        return ScopedAStatus::ok();
++    }
++
++    ScopedAStatus notifyQsyncChange(bool, int32_t, int32_t) override { return ScopedAStatus::ok(); }
++    ScopedAStatus notifyIdleStatus(bool) override { return ScopedAStatus::ok(); }
++    ScopedAStatus notifyCameraSmoothInfo(config::CameraSmoothOp, int32_t) override {
++        return ScopedAStatus::ok();
++    }
++    ScopedAStatus notifyResolutionChange(int32_t, const config::Attributes&) override {
++        return ScopedAStatus::ok();
++    }
++    ScopedAStatus notifyFpsMitigation(int32_t, const config::Attributes&,
++                                      config::Concurrency) override {
++        return ScopedAStatus::ok();
++    }
++
++  private:
++    std::optional<double> readPixels() {
++        void* mapped = nullptr;
++        int32_t bytesPerPixel = -1;
++        int32_t mapperRowBytes = -1;
++        const auto status =
++            mBuffer->lock(GRALLOC_USAGE_SW_READ_OFTEN, &mapped, &bytesPerPixel, &mapperRowBytes);
++        if (status != android::OK) {
++            LOG(ERROR) << "CWB buffer lock failed: " << status;
++            return std::nullopt;
++        }
++
++        // Qualcomm DRM writeback uses the aligned allocation width for the RGB pitch.
++        // The mapper can report the unaligned ROI width in its plane layout.
++        constexpr int32_t kBytesPerPixel = 3;
++        const auto stridePixels = mBuffer->getStride();
++        if (mapped == nullptr || (bytesPerPixel != -1 && bytesPerPixel != kBytesPerPixel) ||
++            stridePixels < kSize) {
++            mBuffer->unlock();
++            LOG(ERROR) << "Invalid CWB RGB layout: bpp=" << bytesPerPixel
++                       << " stride_px=" << stridePixels << " mapper_row_bytes=" << mapperRowBytes;
++            return std::nullopt;
++        }
++
++        const size_t rowBytes = stridePixels * kBytesPerPixel;
++        const auto* pixels = static_cast<const uint8_t*>(mapped);
++        const auto pixelAt = [pixels, rowBytes](int x, int y) {
++            return pixels + y * rowBytes + x * kBytesPerPixel;
++        };
++        struct RingSamples {
++            Rgb base{};
++            Rgb low{};
++            double neutral = 0;
++            size_t count = 0;
++        };
++        std::array<RingSamples, kRingWeights.size()> rings{};
++        const auto& lut = linearizedCodes();
++        const auto& lowCurve = lowCodeCurve();
++        for (int y = 0; y < kSize; ++y) {
++            for (int x = 0; x < kSize; ++x) {
++                const auto* pixel = pixelAt(x, y);
++                const size_t ring = ringForPixel(x, y);
++                if (ring >= rings.size()) continue;
++                auto& samples = rings[ring];
++                for (size_t channel = 0; channel < samples.base.size(); ++channel) {
++                    samples.base[channel] += lut[pixel[channel]];
++                    samples.low[channel] += lowCurve[pixel[channel]];
++                }
++                // Apply the curve after selecting the common component in this pixel.
++                samples.neutral += lowCurve[std::min({pixel[0], pixel[1], pixel[2]})];
++                ++samples.count;
++            }
++        }
++
++        if (mBuffer->unlock() != android::OK) {
++            LOG(ERROR) << "CWB buffer unlock failed";
++            return std::nullopt;
++        }
++
++        Rgb weightedRgb{};
++        Rgb weightedLow{};
++        double weightedNeutral = 0;
++        for (size_t ring = 0; ring < rings.size(); ++ring) {
++            const auto& samples = rings[ring];
++            const double weight = kRingWeights[ring] / samples.count;
++            for (size_t channel = 0; channel < weightedRgb.size(); ++channel) {
++                weightedRgb[channel] += weight * samples.base[channel];
++                weightedLow[channel] += weight * samples.low[channel];
++            }
++            weightedNeutral += weight * samples.neutral;
++        }
++        const auto weights = weightsForPanel(mPanel);
++        if (!weights) return std::nullopt;
++
++        double prediction = 0;
++        for (size_t channel = 0; channel < weightedRgb.size(); ++channel) {
++            prediction += weightedRgb[channel] * (*weights)[channel];
++        }
++
++        double lowRgbY = 0;
++        double rgbWeightSum = 0;
++        for (size_t channel = 0; channel < weightedLow.size(); ++channel) {
++            lowRgbY += (*weights)[channel] * weightedLow[channel];
++            rgbWeightSum += (*weights)[channel];
++        }
++        const double lowNeutralY = weightedNeutral * rgbWeightSum;
++        const auto coefficients = lowCodeWeightsForPanel(mPanel);
++        const double correction = coefficients.rgb * lowRgbY + coefficients.neutral * lowNeutralY;
++        double scale = 1.0;
++        if (mPanel < kLowCodeMinPanel) {
++            const double fraction = static_cast<double>(mPanel - kMinCompensatedPanel) /
++                                    (kLowCodeMinPanel - kMinCompensatedPanel);
++            scale = kLowBacklightScale + fraction * (1.0 - kLowBacklightScale);
++        }
++        const double screenY = kLeakageScale * (prediction + scale * correction);
++        if (!std::isfinite(screenY) || screenY < 0) return std::nullopt;
++        return screenY;
++    }
++
++    const android::sp<android::GraphicBuffer> mBuffer;
++    const int64_t mRequestNs;
++    const uint32_t mPanel;
++    const uint64_t mGeneration;
++    const android::base::unique_fd mDisplayFd;
++};
++
++void captureFailed(uint64_t generation) {
++    updateEstimate(generation, std::nullopt);
++    pending = false;
++}
++
++void submitCapture(uint32_t panel, uint64_t generation) {
++    const std::string instance = std::string(config::IDisplayConfig::descriptor) + "/default";
++    const auto service = config::IDisplayConfig::fromBinder(
++        ndk::SpAIBinder(AServiceManager_checkService(instance.c_str())));
++    if (!service) {
++        LOG(DEBUG) << "CWB display config service unavailable";
++        captureFailed(generation);
++        return;
++    }
++
++    const auto buffer = android::sp<android::GraphicBuffer>::make(
++        kSize, kSize, android::PIXEL_FORMAT_RGB_888, 1,
++        GRALLOC_USAGE_SW_READ_OFTEN | GRALLOC_USAGE_HW_RENDER, "MarbleCwb");
++    if (buffer->initCheck() != android::OK) {
++        LOG(ERROR) << "CWB buffer allocation failed: " << buffer->initCheck();
++        captureFailed(generation);
++        return;
++    }
++
++    ABinderProcess_startThreadPool();
++    config::Rect roi{};
++    roi.left = kLeft;
++    roi.top = kTop;
++    roi.right = kLeft + kSize;
++    roi.bottom = kTop + kSize;
++    const auto handle = android::dupToAidl(buffer->getNativeBuffer()->handle);
++    android::base::unique_fd displayFd(open(kDisplayFeatureDevice, O_RDONLY | O_CLOEXEC));
++    if (!displayFd.ok() || !panelMatches(displayFd.get(), panel)) {
++        captureFailed(generation);
++        return;
++    }
++
++    const auto requestNs = elapsedRealtimeNano();
++    if (!beginCapture(generation, requestNs)) {
++        captureFailed(generation);
++        return;
++    }
++    const auto callback = ndk::SharedRefBase::make<CaptureCallback>(
++        buffer, requestNs, panel, generation, std::move(displayFd));
++    const auto status = service->setCWBOutputBuffer(
++        callback, static_cast<int32_t>(config::DisplayType::PRIMARY), roi, true, handle);
++    if (!status.isOk()) {
++        LOG(DEBUG) << "CWB request rejected: " << status.getDescription();
++        captureFailed(generation);
++    }
++}
++
++}  // namespace
++
++std::optional<float> cwbCompensatedValue(int64_t sensorNs, float factoryY,
++                                         std::optional<uint32_t> panel) {
++    std::optional<float> corrected;
++    std::optional<uint64_t> captureGeneration;
++    {
++        std::lock_guard lock(compensation.mutex);
++        if (!compensation.screenOn) return std::nullopt;
++
++        if (panel != compensation.panel) {
++            compensation.panel = panel;
++            compensation.invalidate();
++        }
++        if (!panel || !isCalibratedPanel(*panel)) return std::nullopt;
++
++        const auto now = elapsedRealtimeNano();
++        const auto& estimate = compensation.estimate;
++        // The fence callback bounds when this frame was ready. Never use it for older samples.
++        if (estimate && estimate->panel == *panel && sensorNs >= estimate->doneNs &&
++            now - estimate->requestNs <= kMaxFrameAgeNs && std::isfinite(factoryY)) {
++            corrected = static_cast<float>(std::max(0.0, factoryY - estimate->screenY));
++        }
++
++        if (now - compensation.lastRequestNs >= kCaptureIntervalNs && !pending.exchange(true)) {
++            compensation.lastRequestNs = now;
++            captureGeneration = compensation.generation;
++        }
++    }
++    if (captureGeneration) std::thread(submitCapture, *panel, *captureGeneration).detach();
++    return corrected;
++}
++
++void setCwbDisplayPower(bool screenOn) {
++    std::lock_guard lock(compensation.mutex);
++    compensation.screenOn = screenOn;
++    compensation.panel.reset();
++    compensation.invalidate();
++}
++
++void invalidateCwbBacklight() {
++    std::lock_guard lock(compensation.mutex);
++    compensation.invalidate();
++}
+diff --git a/light/CwbLightCompensation.h b/light/CwbLightCompensation.h
+new file mode 100644
+index 0000000..3c16cb0
+--- /dev/null
++++ b/light/CwbLightCompensation.h
+@@ -0,0 +1,13 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#pragma once
++
++#include <cstdint>
++#include <optional>
++
++std::optional<float> cwbCompensatedValue(int64_t sensorNs, float factoryY,
++                                         std::optional<uint32_t> panel);
++void setCwbDisplayPower(bool screenOn);
++void invalidateCwbBacklight();
+diff --git a/light/RawLightNotifier.cpp b/light/RawLightNotifier.cpp
+index a2d56b0..2fe0e93 100644
+--- a/light/RawLightNotifier.cpp
++++ b/light/RawLightNotifier.cpp
+@@ -8,12 +8,15 @@
+ 
+ #include "RawLightNotifier.h"
+ 
++#include <errno.h>
++#include <fcntl.h>
+ #include <android-base/logging.h>
+ #include <android-base/unique_fd.h>
+ #include <display/drm/mi_disp.h>
+ #include <poll.h>
+ #include <sys/ioctl.h>
+ 
++#include "CwbLightCompensation.h"
+ #include "SensorNotifierUtils.h"
+ #include "SscCalApi.h"
+ 
+@@ -30,26 +33,44 @@ namespace {
+ 
+ class RawLightSensorCallback : public IEventQueueCallback {
+   public:
+-    Return<void> onEvent(const Event& e) {
++    Return<void> onEvent(const Event& e) override {
++        const float factoryY = e.u.vec4.y;
++        const auto corrected = cwbCompensatedValue(e.timestamp, factoryY, readBacklight());
++
+         _oem_msg msg;
+         msg.notifyType = REPORT_VALUE;
+-        msg.value = e.u.vec4.y;
++        msg.value = corrected.value_or(factoryY);
+         msg.notifyTypeFloat = msg.notifyType;
+         msg.unknown1 = 2;
+         msg.unknown2 = 5;
+         msg.sensorType = kSensorTypeAmbientlightRaw;
+ 
+         SscCalApiWrapper::getInstance().processMsg(&msg);
+-
+         return Void();
+     }
++
++  private:
++    std::optional<uint32_t> readBacklight() {
++        if (!mBrightnessFd.ok()) {
++            mBrightnessFd.reset(open(kDispFeatureDevice.c_str(), O_RDONLY | O_CLOEXEC));
++        }
++        if (!mBrightnessFd.ok()) return std::nullopt;
++
++        disp_brightness_req brightness{};
++        brightness.base.disp_id = MI_DISP_PRIMARY;
++        if (ioctl(mBrightnessFd.get(), MI_DISP_IOCTL_GET_BRIGHTNESS, &brightness) != 0) {
++            return std::nullopt;
++        }
++        return brightness.brightness;
++    }
++
++    android::base::unique_fd mBrightnessFd;
+ };
+ 
+ }  // namespace
+ 
+ RawLightNotifier::RawLightNotifier(sp<ISensorManager> manager) : SensorNotifier(manager) {
+-    initializeSensorQueue("xiaomi.sensor.ambientlight.factory", false,
+-                          new RawLightSensorCallback());
++    initializeSensorQueue("xiaomi.sensor.ambientlight.factory", false, new RawLightSensorCallback());
+ }
+ 
+ RawLightNotifier::~RawLightNotifier() {
+@@ -57,53 +78,79 @@ RawLightNotifier::~RawLightNotifier() {
+ }
+ 
+ void RawLightNotifier::notify() {
+-    Result res;
+-
+-    android::base::unique_fd disp_fd_ =
+-            android::base::unique_fd(open(kDispFeatureDevice.c_str(), O_RDWR));
+-    if (disp_fd_.get() == -1) {
+-        LOG(ERROR) << "failed to open " << kDispFeatureDevice;
++    if (mQueue == nullptr || mSensorHandle < 0) {
++        return;
+     }
+ 
++    android::base::unique_fd dispFd(open(kDispFeatureDevice.c_str(), O_RDWR | O_CLOEXEC));
++
+     // Enable the sensor initially
+-    res = mQueue->enableSensor(mSensorHandle, 20000 /* sample period */, 0 /* latency */);
++    auto res = mQueue->enableSensor(mSensorHandle, 20000 /* sample period */, 0 /* latency */);
+     if (res != Result::OK) {
+         LOG(ERROR) << "failed to enable sensor";
+     }
+ 
+-    // Register for power events
+-    disp_event_req req;
++    if (!dispFd.ok()) {
++        LOG(ERROR) << "Display event stream unavailable";
++        return;
++    }
++
++    // Register for display power and backlight changes
++    disp_event_req req{};
+     req.base.flag = 0;
+     req.base.disp_id = MI_DISP_PRIMARY;
+     req.type = MI_DISP_EVENT_POWER;
+-    ioctl(disp_fd_.get(), MI_DISP_IOCTL_REGISTER_EVENT, &req);
++    const bool powerEvents = ioctl(dispFd.get(), MI_DISP_IOCTL_REGISTER_EVENT, &req) == 0;
++    req.type = MI_DISP_EVENT_BACKLIGHT;
++    const bool backlightEvents = ioctl(dispFd.get(), MI_DISP_IOCTL_REGISTER_EVENT, &req) == 0;
++    const bool canApplyCompensation = powerEvents && backlightEvents;
++    if (!canApplyCompensation) {
++        LOG(ERROR) << "CWB compensation disabled: display event registration failed";
++    }
+ 
+     struct pollfd dispEventPoll = {
+-            .fd = disp_fd_.get(),
++            .fd = dispFd.get(),
+             .events = POLLIN,
+     };
+ 
+     while (mActive) {
+         int rc = poll(&dispEventPoll, 1, -1);
+         if (rc < 0) {
+-            LOG(ERROR) << "failed to poll " << kDispFeatureDevice << ", err: " << rc;
+-            continue;
++            if (errno == EINTR) continue;
++            setCwbDisplayPower(false);
++            PLOG(ERROR) << "failed to poll " << kDispFeatureDevice;
++            return;
++        }
++        if (!(dispEventPoll.revents & POLLIN)) {
++            setCwbDisplayPower(false);
++            LOG(ERROR) << "display event stream unavailable";
++            return;
+         }
+ 
+-        std::shared_ptr<disp_event_resp> response = parseDispEvent(disp_fd_.get());
++        std::shared_ptr<disp_event_resp> response = parseDispEvent(dispFd.get());
+         if (response == nullptr) {
++            invalidateCwbBacklight();
+             continue;
+         }
+ 
++        if (response->base.type == MI_DISP_EVENT_BACKLIGHT) {
++            invalidateCwbBacklight();
++            continue;
++        }
+         if (response->base.type != MI_DISP_EVENT_POWER) {
+             LOG(ERROR) << "unexpected display event: " << response->base.type;
+             continue;
+         }
+ 
+-        int value = response->data[0];
+-        LOG(VERBOSE) << "received data: " << std::bitset<8>(value);
++        if (response->base.length <= sizeof(response->base)) {
++            setCwbDisplayPower(false);
++            LOG(ERROR) << "empty display power event";
++            continue;
++        }
+ 
+-        switch (response->data[0]) {
++        int value = response->data[0];
++        setCwbDisplayPower(canApplyCompensation && value == MI_DISP_POWER_ON);
++        switch (value) {
+             case MI_DISP_POWER_ON:
+                 res = mQueue->enableSensor(mSensorHandle, 20000 /* sample period */,
+                                            0 /* latency */);
+diff --git a/light/RawLightNotifier.h b/light/RawLightNotifier.h
+index fa82395..b76595a 100644
+--- a/light/RawLightNotifier.h
++++ b/light/RawLightNotifier.h
+@@ -14,5 +14,5 @@ class RawLightNotifier : public SensorNotifier {
+     ~RawLightNotifier();
+ 
+   protected:
+-    void notify();
++    void notify() override;
+ };
+diff --git a/sepolicy/vendor/vendor_sensor_notifier.te b/sepolicy/vendor/vendor_sensor_notifier.te
+new file mode 100644
+index 0000000..f9e2cc9
+--- /dev/null
++++ b/sepolicy/vendor/vendor_sensor_notifier.te
+@@ -0,0 +1,6 @@
++# Capture CWB frames for ambient light compensation.
++hal_client_domain(vendor_sensor_notifier, hal_graphics_allocator)
++hal_client_domain(vendor_sensor_notifier, hal_graphics_composer)
++
++# CWB gralloc may query KGSL from the notifier process.
++allow vendor_sensor_notifier gpu_device:chr_file { open read write };
+-- 
+2.43.0
+

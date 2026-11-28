@@ -1,0 +1,336 @@
+From 9bc3e6943ba26fee22f9603d95d6277b8ac235f7 Mon Sep 17 00:00:00 2001
+From: WeiguangTWK <weiguangtwk@outlook.com>
+Date: Thu, 26 Nov 2026 14:59:44 +0800
+Subject: [PATCH] Neko LineageOS: [Auto-Brightness] Stabilize Marble
+ auto-brightness during backlight changes
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Backlight changes invalidate the current CWB estimate. Forwarding raw
+factory.y while waiting for a matching frame can feed screen leakage
+back into auto-brightness and cause repeated brightening and dimming.
+
+Reuse recent CWB pixel statistics to recalculate leakage for the current
+backlight until a matching frame arrives. Keep the 500 ms frame age
+limit and forward the original reading when no usable estimate exists.
+
+Extend compensation from panel levels 208–740 to 9–740. Extrapolate
+the RGB calibration below panel 86, use full compensation through
+panel 209, and blend to the existing 0.92 scale at panel 331.
+
+Change-Id: Ie0ef052d3f539ee9d79c1c248507e48b2929c289
+---
+ light/CwbLightCompensation.cpp | 162 +++++++++++++++++++++------------
+ light/CwbLightCompensation.h   |   2 +-
+ light/RawLightNotifier.cpp     |   4 +-
+ 3 files changed, 109 insertions(+), 59 deletions(-)
+
+diff --git a/light/CwbLightCompensation.cpp b/light/CwbLightCompensation.cpp
+index 7012724..feefb3a 100644
+--- a/light/CwbLightCompensation.cpp
++++ b/light/CwbLightCompensation.cpp
+@@ -46,11 +46,21 @@ constexpr auto kDisplayFeatureDevice = "/dev/mi_display/disp_feature";
+ constexpr int64_t kCaptureIntervalNs = 250000000;
+ constexpr int64_t kMaxFrameAgeNs = 500000000;
+ 
++using Rgb = std::array<double, 3>;
++
++struct FrameStats {
++    Rgb weightedRgb{};
++    Rgb weightedLow{};
++    double weightedNeutral = 0;
++};
++
+ struct ScreenEstimate {
+     uint32_t panel;
++    uint64_t generation;
+     int64_t requestNs;
+     int64_t doneNs;
+-    double screenY;
++    FrameStats stats;
++    double leakage;
+ };
+ 
+ struct CompensationState {
+@@ -60,11 +70,6 @@ struct CompensationState {
+     int64_t lastRequestNs = 0;
+     std::optional<uint32_t> panel;
+     std::optional<ScreenEstimate> estimate;
+-
+-    void invalidate() {
+-        ++generation;
+-        estimate.reset();
+-    }
+ };
+ 
+ CompensationState compensation;
+@@ -85,13 +90,15 @@ bool beginCapture(uint64_t generation, int64_t requestNs) {
+ 
+ void updateEstimate(uint64_t generation, std::optional<ScreenEstimate> estimate) {
+     std::lock_guard lock(compensation.mutex);
+-    if (generation == compensation.generation) {
++    if (generation != compensation.generation) return;
++    if (estimate) {
+         compensation.estimate = estimate;
++    } else if (compensation.estimate && compensation.estimate->generation == generation) {
++        compensation.estimate.reset();
+     }
+ }
+ 
+ // Marble dark-cabinet calibration. The RGB weights use normalized CWB codes.
+-using Rgb = std::array<double, 3>;
+ struct BrightnessWeights {
+     uint32_t panel;
+     Rgb rgb;
+@@ -101,13 +108,24 @@ constexpr BrightnessWeights kBrightnessWeights[] = {
+     {331, {13.76157481, 50.40901134, 7.22633725}},
+     {740, {26.67181661, 104.52584452, 13.22465987}},
+ };
++constexpr uint32_t kFirstBrightnessAnchor = kBrightnessWeights[0].panel;
++// Extrapolation fitted to black-subtracted dark and weak-light controls below panel 86.
++constexpr double kBelowAnchorExponent = 0.78;
+ constexpr double kCodeExponent = 2.07;
+ constexpr double kBlackCode = 0.5;
+ // Integrated weights of the regions bounded by radii 18, 34 and 47 pixels.
+ constexpr std::array<double, 3> kRingWeights{0.65373512, 0.11093078, 0.17079150};
+ 
+ std::optional<Rgb> weightsForPanel(uint32_t panel) {
+-    if (panel < kBrightnessWeights[0].panel) return std::nullopt;
++    if (panel < kFirstBrightnessAnchor) {
++        const double fraction = static_cast<double>(panel) / kFirstBrightnessAnchor;
++        const double scale = std::pow(fraction, kBelowAnchorExponent);
++        Rgb weights = kBrightnessWeights[0].rgb;
++        for (double& weight : weights) {
++            weight *= scale;
++        }
++        return weights;
++    }
+     for (size_t i = 1; i < std::size(kBrightnessWeights); ++i) {
+         const auto& high = kBrightnessWeights[i];
+         if (panel > high.panel) continue;
+@@ -143,8 +161,11 @@ struct LowCodeWeights {
+ constexpr LowCodeWeights kLowCodeStartWeights{0.0221859980, 0.1203875283};
+ constexpr LowCodeWeights kLowCodeEndWeights{0.0273959799, 0.0613329813};
+ constexpr uint32_t kLowCodeMinPanel = 331;
++constexpr uint32_t kLowCodeScalePanel = 208;
++constexpr uint32_t kMinCompensatedPanel = 9;
+ constexpr uint32_t kMaxCompensatedPanel = 740;
+-constexpr uint32_t kMinCompensatedPanel = 208;
++constexpr uint32_t kLowPanelFullScaleEnd = 209;
++constexpr uint32_t kLowPanelBlendEnd = 331;
+ // Keep a margin below the measured/predicted ratios of the pale controls.
+ constexpr double kLeakageScale = 0.92;
+ // The panel 208 dark controls support a smaller low-code term than at 331.
+@@ -154,6 +175,15 @@ bool isCalibratedPanel(uint32_t panel) {
+     return panel >= kMinCompensatedPanel && panel <= kMaxCompensatedPanel;
+ }
+ 
++double leakageScaleForPanel(uint32_t panel) {
++    if (panel >= kLowPanelBlendEnd) return kLeakageScale;
++    // Use full compensation at low backlight, then blend to the calibrated margin.
++    const auto blendPanel = std::max(panel, kLowPanelFullScaleEnd);
++    const double fraction = static_cast<double>(blendPanel - kLowPanelFullScaleEnd) /
++                            (kLowPanelBlendEnd - kLowPanelFullScaleEnd);
++    return 1.0 + fraction * (kLeakageScale - 1.0);
++}
++
+ LowCodeWeights lowCodeWeightsForPanel(uint32_t panel) {
+     panel = std::max(panel, kLowCodeMinPanel);
+     const double fraction =
+@@ -190,6 +220,37 @@ size_t ringForPixel(int x, int y) {
+     return kRingWeights.size();
+ }
+ 
++std::optional<double> predictLeakage(const FrameStats& stats, uint32_t panel) {
++    const auto weights = weightsForPanel(panel);
++    if (!weights) return std::nullopt;
++
++    double prediction = 0;
++    for (size_t channel = 0; channel < stats.weightedRgb.size(); ++channel) {
++        prediction += stats.weightedRgb[channel] * (*weights)[channel];
++    }
++
++    double lowRgbY = 0;
++    double rgbWeightSum = 0;
++    for (size_t channel = 0; channel < stats.weightedLow.size(); ++channel) {
++        lowRgbY += (*weights)[channel] * stats.weightedLow[channel];
++        rgbWeightSum += (*weights)[channel];
++    }
++    const double lowNeutralY = stats.weightedNeutral * rgbWeightSum;
++    const auto coefficients = lowCodeWeightsForPanel(panel);
++    const double correction = coefficients.rgb * lowRgbY + coefficients.neutral * lowNeutralY;
++    double scale = 1.0;
++    if (panel < kLowCodeMinPanel) {
++        // Hold the low-code scale at the panel 208 calibration for lower frames.
++        const auto scalePanel = std::max(panel, kLowCodeScalePanel);
++        const double fraction = static_cast<double>(scalePanel - kLowCodeScalePanel) /
++                                (kLowCodeMinPanel - kLowCodeScalePanel);
++        scale = kLowBacklightScale + fraction * (1.0 - kLowBacklightScale);
++    }
++    const double screenY = leakageScaleForPanel(panel) * (prediction + scale * correction);
++    if (!std::isfinite(screenY) || screenY < 0) return std::nullopt;
++    return screenY;
++}
++
+ class CaptureCallback : public config::BnDisplayConfigCallback {
+   public:
+     CaptureCallback(android::sp<android::GraphicBuffer> buffer, int64_t requestNs,
+@@ -204,9 +265,12 @@ class CaptureCallback : public config::BnDisplayConfigCallback {
+         const auto doneNs = elapsedRealtimeNano();
+         std::optional<ScreenEstimate> estimate;
+         if (error == 0) {
+-            const auto screenY = readPixels();
+-            if (screenY && panelMatches(mDisplayFd.get(), mPanel)) {
+-                estimate = ScreenEstimate{mPanel, mRequestNs, doneNs, *screenY};
++            const auto stats = readPixels();
++            if (stats && panelMatches(mDisplayFd.get(), mPanel)) {
++                if (const auto leakage = predictLeakage(*stats, mPanel)) {
++                    estimate = ScreenEstimate{mPanel, mGeneration, mRequestNs, doneNs, *stats,
++                                              *leakage};
++                }
+             }
+         } else {
+             LOG(DEBUG) << "CWB completion failed: " << error;
+@@ -230,7 +294,7 @@ class CaptureCallback : public config::BnDisplayConfigCallback {
+     }
+ 
+   private:
+-    std::optional<double> readPixels() {
++    std::optional<FrameStats> readPixels() {
+         void* mapped = nullptr;
+         int32_t bytesPerPixel = -1;
+         int32_t mapperRowBytes = -1;
+@@ -288,44 +352,17 @@ class CaptureCallback : public config::BnDisplayConfigCallback {
+             return std::nullopt;
+         }
+ 
+-        Rgb weightedRgb{};
+-        Rgb weightedLow{};
+-        double weightedNeutral = 0;
++        FrameStats stats;
+         for (size_t ring = 0; ring < rings.size(); ++ring) {
+             const auto& samples = rings[ring];
+             const double weight = kRingWeights[ring] / samples.count;
+-            for (size_t channel = 0; channel < weightedRgb.size(); ++channel) {
+-                weightedRgb[channel] += weight * samples.base[channel];
+-                weightedLow[channel] += weight * samples.low[channel];
++            for (size_t channel = 0; channel < stats.weightedRgb.size(); ++channel) {
++                stats.weightedRgb[channel] += weight * samples.base[channel];
++                stats.weightedLow[channel] += weight * samples.low[channel];
+             }
+-            weightedNeutral += weight * samples.neutral;
+-        }
+-        const auto weights = weightsForPanel(mPanel);
+-        if (!weights) return std::nullopt;
+-
+-        double prediction = 0;
+-        for (size_t channel = 0; channel < weightedRgb.size(); ++channel) {
+-            prediction += weightedRgb[channel] * (*weights)[channel];
+-        }
+-
+-        double lowRgbY = 0;
+-        double rgbWeightSum = 0;
+-        for (size_t channel = 0; channel < weightedLow.size(); ++channel) {
+-            lowRgbY += (*weights)[channel] * weightedLow[channel];
+-            rgbWeightSum += (*weights)[channel];
+-        }
+-        const double lowNeutralY = weightedNeutral * rgbWeightSum;
+-        const auto coefficients = lowCodeWeightsForPanel(mPanel);
+-        const double correction = coefficients.rgb * lowRgbY + coefficients.neutral * lowNeutralY;
+-        double scale = 1.0;
+-        if (mPanel < kLowCodeMinPanel) {
+-            const double fraction = static_cast<double>(mPanel - kMinCompensatedPanel) /
+-                                    (kLowCodeMinPanel - kMinCompensatedPanel);
+-            scale = kLowBacklightScale + fraction * (1.0 - kLowBacklightScale);
++            stats.weightedNeutral += weight * samples.neutral;
+         }
+-        const double screenY = kLeakageScale * (prediction + scale * correction);
+-        if (!std::isfinite(screenY) || screenY < 0) return std::nullopt;
+-        return screenY;
++        return stats;
+     }
+ 
+     const android::sp<android::GraphicBuffer> mBuffer;
+@@ -399,16 +436,27 @@ std::optional<float> cwbCompensatedValue(int64_t sensorNs, float factoryY,
+ 
+         if (panel != compensation.panel) {
+             compensation.panel = panel;
+-            compensation.invalidate();
++            ++compensation.generation;
++        }
++        if (!panel || !isCalibratedPanel(*panel)) {
++            compensation.estimate.reset();
++            return std::nullopt;
+         }
+-        if (!panel || !isCalibratedPanel(*panel)) return std::nullopt;
+ 
+         const auto now = elapsedRealtimeNano();
+         const auto& estimate = compensation.estimate;
+-        // The fence callback bounds when this frame was ready. Never use it for older samples.
+-        if (estimate && estimate->panel == *panel && sensorNs >= estimate->doneNs &&
+-            now - estimate->requestNs <= kMaxFrameAgeNs && std::isfinite(factoryY)) {
+-            corrected = static_cast<float>(std::max(0.0, factoryY - estimate->screenY));
++        // A recent frame can cover a backlight change until a matching frame arrives.
++        // The sample must be at least as new as the frame completion.
++        if (estimate && std::isfinite(factoryY) && sensorNs >= estimate->doneNs &&
++            now - estimate->requestNs <= kMaxFrameAgeNs) {
++            const bool sameBacklight =
++                    estimate->generation == compensation.generation && estimate->panel == *panel;
++            const auto leakage =
++                    sameBacklight ? std::make_optional(estimate->leakage)
++                                  : predictLeakage(estimate->stats, *panel);
++            if (leakage) {
++                corrected = static_cast<float>(std::max(0.0, factoryY - *leakage));
++            }
+         }
+ 
+         if (now - compensation.lastRequestNs >= kCaptureIntervalNs && !pending.exchange(true)) {
+@@ -424,10 +472,12 @@ void setCwbDisplayPower(bool screenOn) {
+     std::lock_guard lock(compensation.mutex);
+     compensation.screenOn = screenOn;
+     compensation.panel.reset();
+-    compensation.invalidate();
++    compensation.estimate.reset();
++    ++compensation.generation;
+ }
+ 
+-void invalidateCwbBacklight() {
++void invalidateCwbBacklight(bool keepFrame) {
+     std::lock_guard lock(compensation.mutex);
+-    compensation.invalidate();
++    if (!keepFrame) compensation.estimate.reset();
++    ++compensation.generation;
+ }
+diff --git a/light/CwbLightCompensation.h b/light/CwbLightCompensation.h
+index 3c16cb0..daec73c 100644
+--- a/light/CwbLightCompensation.h
++++ b/light/CwbLightCompensation.h
+@@ -10,4 +10,4 @@
+ std::optional<float> cwbCompensatedValue(int64_t sensorNs, float factoryY,
+                                          std::optional<uint32_t> panel);
+ void setCwbDisplayPower(bool screenOn);
+-void invalidateCwbBacklight();
++void invalidateCwbBacklight(bool keepFrame);
+diff --git a/light/RawLightNotifier.cpp b/light/RawLightNotifier.cpp
+index 2fe0e93..790f492 100644
+--- a/light/RawLightNotifier.cpp
++++ b/light/RawLightNotifier.cpp
+@@ -129,12 +129,12 @@ void RawLightNotifier::notify() {
+ 
+         std::shared_ptr<disp_event_resp> response = parseDispEvent(dispFd.get());
+         if (response == nullptr) {
+-            invalidateCwbBacklight();
++            invalidateCwbBacklight(false);
+             continue;
+         }
+ 
+         if (response->base.type == MI_DISP_EVENT_BACKLIGHT) {
+-            invalidateCwbBacklight();
++            invalidateCwbBacklight(true);
+             continue;
+         }
+         if (response->base.type != MI_DISP_EVENT_POWER) {
+-- 
+2.43.0
+
