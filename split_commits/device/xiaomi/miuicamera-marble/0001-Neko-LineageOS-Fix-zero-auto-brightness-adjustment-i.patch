@@ -1,0 +1,64 @@
+From c4dcebe6cadd473600fb1c872f843c8df277a27d Mon Sep 17 00:00:00 2001
+From: WeiguangTWK <weiguangtwk@outlook.com>
+Date: Thu, 26 Nov 2026 16:31:30 +0800
+Subject: [PATCH] Neko LineageOS: Fix zero auto brightness adjustment issue
+
+---
+ ...temporary-auto-brightness-adjustment.patch | 45 +++++++++++++++++++
+ 1 file changed, 45 insertions(+)
+ create mode 100644 patches/0008-Clear-temporary-auto-brightness-adjustment.patch
+
+diff --git a/patches/0008-Clear-temporary-auto-brightness-adjustment.patch b/patches/0008-Clear-temporary-auto-brightness-adjustment.patch
+new file mode 100644
+index 0000000..6e960a0
+--- /dev/null
++++ b/patches/0008-Clear-temporary-auto-brightness-adjustment.patch
+@@ -0,0 +1,45 @@
++Subject: Clear temporary auto-brightness adjustment
++
++Use Float.NaN when the camera releases its temporary auto-brightness
++adjustment. Android treats 0.0f as an active adjustment and skips the
++brightness ramp while it remains set. Keep the 0.5f camera boost and
++the local zero-valued brightness state.
++
++---
++diff --git a/smali/com/android/camera/c3.smali b/smali/com/android/camera/c3.smali
++--- a/smali/com/android/camera/c3.smali
+++++ b/smali/com/android/camera/c3.smali
++@@ -128,7 +128,7 @@
++ 
++     if-ne v3, p1, :cond_0
++ 
++-    const/4 p1, 0x0
+++    const/high16 p1, 0x7fc00000    # Float.NaN
++ 
++     invoke-static {v1, p1}, Lge/b;->a(Landroid/hardware/display/DisplayManager;F)V
++     :try_end_0
++diff --git a/smali/com/android/camera/p2.smali b/smali/com/android/camera/p2.smali
++--- a/smali/com/android/camera/p2.smali
+++++ b/smali/com/android/camera/p2.smali
++@@ -284,7 +284,9 @@
++ 
++     iget-object p0, p0, Lcom/android/camera/p2;->f:Landroid/hardware/display/DisplayManager;
++ 
++-    invoke-static {p0, v1}, Lge/b;->a(Landroid/hardware/display/DisplayManager;F)V
+++    const/high16 v2, 0x7fc00000    # Float.NaN
+++
+++    invoke-static {p0, v2}, Lge/b;->a(Landroid/hardware/display/DisplayManager;F)V
++ 
++     :cond_2
++     :goto_0
++@@ -505,7 +507,9 @@
++ 
++     iget-object p0, p0, Lcom/android/camera/p2;->f:Landroid/hardware/display/DisplayManager;
++ 
++-    invoke-static {p0, v3}, Lge/b;->a(Landroid/hardware/display/DisplayManager;F)V
+++    const/high16 v2, 0x7fc00000    # Float.NaN
+++
+++    invoke-static {p0, v2}, Lge/b;->a(Landroid/hardware/display/DisplayManager;F)V
++ 
++     :cond_2
++     :goto_0
+-- 
+2.43.0
+
