@@ -1,0 +1,109 @@
+From 0eaa426aa130835a0cfa4f2c4a8cc59fe3932df2 Mon Sep 17 00:00:00 2001
+From: WeiguangTWK <weiguangtwk@outlook.com>
+Date: Wed, 25 Nov 2026 18:53:31 +0800
+Subject: [PATCH] Neko LineageOS: [Pocket Mode] Define the pocket mode setting
+
+Add the per-user pocket_mode_enabled setting and validate it as a
+boolean. Add a device availability flag that defaults to false.
+
+Change-Id: Idd8da85a6d9b87fe2aedc964d1957ff021e9a63c
+---
+ lineage/res/res/values-zh-rCN/strings.xml             |  4 ++++
+ lineage/res/res/values/config.xml                     |  1 +
+ lineage/res/res/values/strings.xml                    |  4 ++++
+ lineage/res/res/values/symbols.xml                    |  5 +++++
+ sdk/src/java/lineageos/providers/LineageSettings.java | 10 ++++++++++
+ 5 files changed, 24 insertions(+)
+
+diff --git a/lineage/res/res/values-zh-rCN/strings.xml b/lineage/res/res/values-zh-rCN/strings.xml
+index af2cca5..5047b20 100644
+--- a/lineage/res/res/values-zh-rCN/strings.xml
++++ b/lineage/res/res/values-zh-rCN/strings.xml
+@@ -90,4 +90,8 @@
+     <string name="charging_control_notification_content_limit_reached">电池已充电 %1$d%%</string>
+     <string name="charging_control_notification_content_target">电池将在 %1$s 完全充满</string>
+     <string name="charging_control_notification_content_target_reached">电池已充满</string>
++    <string name="pocket_mode_title">口袋模式</string>
++    <string name="pocket_mode_summary">锁屏亮起时，如果手机顶部被遮挡，则阻止误触</string>
++    <string name="pocket_mode_dialog_title">开启口袋模式？</string>
++    <string name="pocket_mode_dialog_message">移开手机顶部的遮挡物，或按音量上键恢复锁屏操作。</string>
+ </resources>
+diff --git a/lineage/res/res/values/config.xml b/lineage/res/res/values/config.xml
+index 86e52ba..7ec3273 100644
+--- a/lineage/res/res/values/config.xml
++++ b/lineage/res/res/values/config.xml
+@@ -39,6 +39,7 @@
+ 
+     <!-- Whether Settings should expose manual access to an unlimited HBM range. -->
+     <bool name="config_persistentManualHbmAvailable">false</bool>
++    <bool name="config_pocketModeAvailable">false</bool>
+ 
+     <!-- Display mode remapping table.
+          If the mode names returned by the backend do not match
+diff --git a/lineage/res/res/values/strings.xml b/lineage/res/res/values/strings.xml
+index f6cbd7d..0d49818 100644
+--- a/lineage/res/res/values/strings.xml
++++ b/lineage/res/res/values/strings.xml
+@@ -143,4 +143,8 @@
+     <string name="charging_control_notification_content_limit_reached">Battery is charged to %1$d%%</string>
+     <string name="charging_control_notification_content_target">Battery will be fully charged at %1$s</string>
+     <string name="charging_control_notification_content_target_reached">Battery is charged</string>
++    <string name="pocket_mode_title">Pocket mode</string>
++    <string name="pocket_mode_summary">Prevent accidental touches on the lock screen when the top of your phone is covered</string>
++    <string name="pocket_mode_dialog_title">Turn on pocket mode?</string>
++    <string name="pocket_mode_dialog_message">If pocket mode blocks touches, uncover the top of your phone or press the Volume Up button to use the lock screen again.</string>
+ </resources>
+diff --git a/lineage/res/res/values/symbols.xml b/lineage/res/res/values/symbols.xml
+index e28af87..154f3c0 100644
+--- a/lineage/res/res/values/symbols.xml
++++ b/lineage/res/res/values/symbols.xml
+@@ -38,6 +38,10 @@
+     <java-symbol type="string" name="persistent_manual_hbm_dialog_title" />
+     <java-symbol type="string" name="persistent_manual_hbm_dialog_message" />
+     <java-symbol type="string" name="persistent_manual_hbm_dialog_enable" />
++    <java-symbol type="string" name="pocket_mode_title" />
++    <java-symbol type="string" name="pocket_mode_summary" />
++    <java-symbol type="string" name="pocket_mode_dialog_title" />
++    <java-symbol type="string" name="pocket_mode_dialog_message" />
+     <java-symbol type="string" name="live_display_auto" />
+     <java-symbol type="string" name="live_display_auto_summary" />
+     <java-symbol type="string" name="live_display_day" />
+@@ -68,6 +72,7 @@
+     <java-symbol type="bool" name="config_defaultCABC" />
+     <java-symbol type="bool" name="config_defaultAntiFlicker" />
+     <java-symbol type="bool" name="config_persistentManualHbmAvailable" />
++    <java-symbol type="bool" name="config_pocketModeAvailable" />
+ 
+     <java-symbol type="bool" name="config_filterDisplayModes" />
+     <java-symbol type="array" name="config_displayModeMappings" />
+diff --git a/sdk/src/java/lineageos/providers/LineageSettings.java b/sdk/src/java/lineageos/providers/LineageSettings.java
+index 4a1da36..588fb45 100644
+--- a/sdk/src/java/lineageos/providers/LineageSettings.java
++++ b/sdk/src/java/lineageos/providers/LineageSettings.java
+@@ -1597,6 +1597,15 @@ public final class LineageSettings {
+         public static final Validator PERSISTENT_MANUAL_HBM_ENABLED_VALIDATOR =
+                 sBooleanValidator;
+ 
++        /**
++         * Whether to block accidental touches on the lit lock screen.
++         * @hide
++         */
++        public static final String POCKET_MODE_ENABLED = "pocket_mode_enabled";
++
++        /** @hide */
++        public static final Validator POCKET_MODE_ENABLED_VALIDATOR = sBooleanValidator;
++
+         /**
+          * Use auto contrast optimization feature of display
+          * 0 = 0ff, 1 = on
+@@ -2265,6 +2274,7 @@ public final class LineageSettings {
+             VALIDATORS.put(DISPLAY_COLOR_ENHANCE, DISPLAY_COLOR_ENHANCE_VALIDATOR);
+             VALIDATORS.put(PERSISTENT_MANUAL_HBM_ENABLED,
+                     PERSISTENT_MANUAL_HBM_ENABLED_VALIDATOR);
++            VALIDATORS.put(POCKET_MODE_ENABLED, POCKET_MODE_ENABLED_VALIDATOR);
+             VALIDATORS.put(DISPLAY_COLOR_ADJUSTMENT, DISPLAY_COLOR_ADJUSTMENT_VALIDATOR);
+             VALIDATORS.put(LIVE_DISPLAY_HINTED, LIVE_DISPLAY_HINTED_VALIDATOR);
+             VALIDATORS.put(TRUST_INTERFACE_HINTED, TRUST_INTERFACE_HINTED_VALIDATOR);
+-- 
+2.43.0
+

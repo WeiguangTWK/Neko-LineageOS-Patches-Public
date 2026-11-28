@@ -1,0 +1,1182 @@
+From 5e0fa5e94ba59507cf1a1dc40fb050f6bd0f4ea5 Mon Sep 17 00:00:00 2001
+From: WeiguangTWK <weiguangtwk@outlook.com>
+Date: Wed, 25 Nov 2026 19:00:29 +0800
+Subject: [PATCH] Neko LineageOS: [Pocket Mode] Protect the lock screen from
+ accidental touches
+
+Show a touch-blocking overlay when proximity indicates that the top
+of the device is covered. Support both scene and legacy shade roots,
+preserve emergency access, and allow Volume Up to dismiss protection
+for the current wake.
+
+Use standard proximity for ongoing detection and allow devices to
+configure an auxiliary sensor for obstructions already present at wake.
+Bound the initial sampling window, keep sampling after a match until
+the obstruction clears, and release the listener when the lock screen
+is no longer eligible.
+
+Change-Id: I2aeb34243660d1a1f9862e11940baf108d48cdf4
+---
+ .../res/drawable-nodpi/pocket_mode_phone.png  | Bin 0 -> 22417 bytes
+ .../res/layout/pocket_mode_overlay.xml        |  43 +++
+ .../res/values-zh-rCN/pocket_mode.xml         |   9 +
+ packages/SystemUI/res/values/pocket_mode.xml  |  14 +
+ .../android/systemui/lineage/LineageModule.kt |   8 +
+ .../lineage/pocket/PocketModeController.kt    | 318 ++++++++++++++++++
+ .../lineage/pocket/PocketModeIllustration.kt  |  73 ++++
+ .../lineage/pocket/PocketModeWakeProximity.kt | 152 +++++++++
+ .../scene/ui/view/SceneWindowRootView.kt      |   1 +
+ .../systemui/scene/ui/view/WindowRootView.kt  |  97 ++++++
+ .../shade/NotificationShadeWindowView.java    |   3 +
+ 11 files changed, 718 insertions(+)
+ create mode 100644 packages/SystemUI/res/drawable-nodpi/pocket_mode_phone.png
+ create mode 100644 packages/SystemUI/res/layout/pocket_mode_overlay.xml
+ create mode 100644 packages/SystemUI/res/values-zh-rCN/pocket_mode.xml
+ create mode 100644 packages/SystemUI/res/values/pocket_mode.xml
+ create mode 100644 packages/SystemUI/src/com/android/systemui/lineage/pocket/PocketModeController.kt
+ create mode 100644 packages/SystemUI/src/com/android/systemui/lineage/pocket/PocketModeIllustration.kt
+ create mode 100644 packages/SystemUI/src/com/android/systemui/lineage/pocket/PocketModeWakeProximity.kt
+
+diff --git a/packages/SystemUI/res/drawable-nodpi/pocket_mode_phone.png b/packages/SystemUI/res/drawable-nodpi/pocket_mode_phone.png
+new file mode 100644
+index 0000000000000000000000000000000000000000..d70ee2fe7a27b81e2cd7f209d063b16e1a6abe7d
+GIT binary patch
+literal 22417
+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
+S@If35!Dp;~FZ|8*um2CA6=E#_
+
+literal 0
+HcmV?d00001
+
+diff --git a/packages/SystemUI/res/layout/pocket_mode_overlay.xml b/packages/SystemUI/res/layout/pocket_mode_overlay.xml
+new file mode 100644
+index 000000000..1c8217697
+--- /dev/null
++++ b/packages/SystemUI/res/layout/pocket_mode_overlay.xml
+@@ -0,0 +1,43 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-FileCopyrightText: 2026 Neko LineageOS
++     SPDX-License-Identifier: Apache-2.0
++-->
++<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
++    android:layout_width="match_parent"
++    android:layout_height="match_parent"
++    android:accessibilityPaneTitle="@string/pocket_mode_title"
++    android:background="#A6000000"
++    android:clickable="true"
++    android:importantForAccessibility="yes">
++
++    <LinearLayout
++        android:layout_width="match_parent"
++        android:layout_height="wrap_content"
++        android:layout_gravity="center"
++        android:gravity="center"
++        android:orientation="vertical"
++        android:paddingHorizontal="24dp">
++
++        <com.android.systemui.lineage.pocket.PocketModeIllustration
++            android:layout_width="144dp"
++            android:layout_height="176dp"
++            android:importantForAccessibility="no" />
++
++        <TextView
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="12dp"
++            android:gravity="center"
++            android:text="@string/pocket_mode_hint"
++            android:textColor="#FFFFFF"
++            android:textSize="16sp" />
++
++        <com.android.keyguard.EmergencyButton
++            android:id="@+id/pocket_mode_emergency"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="8dp"
++            android:visibility="gone" />
++    </LinearLayout>
++</FrameLayout>
+diff --git a/packages/SystemUI/res/values-zh-rCN/pocket_mode.xml b/packages/SystemUI/res/values-zh-rCN/pocket_mode.xml
+new file mode 100644
+index 000000000..b4b62dc3a
+--- /dev/null
++++ b/packages/SystemUI/res/values-zh-rCN/pocket_mode.xml
+@@ -0,0 +1,9 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-FileCopyrightText: 2026 Neko LineageOS
++     SPDX-License-Identifier: Apache-2.0
++-->
++<resources>
++    <string name="pocket_mode_title">口袋模式</string>
++    <string name="pocket_mode_hint">请移开手机顶部的遮挡物，或按音量上键退出。</string>
++</resources>
+diff --git a/packages/SystemUI/res/values/pocket_mode.xml b/packages/SystemUI/res/values/pocket_mode.xml
+new file mode 100644
+index 000000000..6ad7ffdee
+--- /dev/null
++++ b/packages/SystemUI/res/values/pocket_mode.xml
+@@ -0,0 +1,14 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-FileCopyrightText: 2026 Neko LineageOS
++     SPDX-License-Identifier: Apache-2.0
++-->
++<resources>
++    <string name="pocket_mode_title">Pocket mode</string>
++    <string name="pocket_mode_hint">Uncover the top of your phone or press the Volume Up button.</string>
++
++    <!-- Devices can opt in to a wake-only proximity stream and specify its event format. -->
++    <string name="config_pocketModeWakeSensorType" translatable="false"></string>
++    <integer name="config_pocketModeWakeSensorValueIndex">-1</integer>
++    <integer name="config_pocketModeWakeSensorNearThreshold">-1</integer>
++</resources>
+diff --git a/packages/SystemUI/src/com/android/systemui/lineage/LineageModule.kt b/packages/SystemUI/src/com/android/systemui/lineage/LineageModule.kt
+index fdbd8462f..5c14e5adc 100644
+--- a/packages/SystemUI/src/com/android/systemui/lineage/LineageModule.kt
++++ b/packages/SystemUI/src/com/android/systemui/lineage/LineageModule.kt
+@@ -16,6 +16,8 @@
+ 
+ package com.android.systemui.lineage
+ 
++import com.android.systemui.CoreStartable
++import com.android.systemui.lineage.pocket.PocketModeController
+ import com.android.systemui.qs.QsEventLogger
+ import com.android.systemui.qs.pipeline.shared.TileSpec
+ import com.android.systemui.qs.shared.model.TileCategory
+@@ -39,11 +41,17 @@ import com.android.systemui.res.R
+ import dagger.Binds
+ import dagger.Module
+ import dagger.Provides
++import dagger.multibindings.ClassKey
+ import dagger.multibindings.IntoMap
+ import dagger.multibindings.StringKey
+ 
+ @Module
+ interface LineageModule {
++    @Binds
++    @IntoMap
++    @ClassKey(PocketModeController::class)
++    fun bindPocketModeController(controller: PocketModeController): CoreStartable
++
+     /** Inject AmbientDisplayTile into tileMap in QSModule */
+     @Binds
+     @IntoMap
+diff --git a/packages/SystemUI/src/com/android/systemui/lineage/pocket/PocketModeController.kt b/packages/SystemUI/src/com/android/systemui/lineage/pocket/PocketModeController.kt
+new file mode 100644
+index 000000000..2eb1db843
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/lineage/pocket/PocketModeController.kt
+@@ -0,0 +1,318 @@
++/*
++ * SPDX-FileCopyrightText: 2026 Neko LineageOS
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package com.android.systemui.lineage.pocket
++
++import android.content.Context
++import android.database.ContentObserver
++import android.hardware.Sensor
++import android.hardware.SensorEvent
++import android.hardware.SensorEventListener
++import android.hardware.SensorManager
++import android.os.Handler
++import android.os.UserHandle
++import android.telephony.TelephonyManager
++import android.view.LayoutInflater
++import com.android.keyguard.EmergencyButton
++import com.android.keyguard.EmergencyButtonController
++import com.android.keyguard.KeyguardUpdateMonitor
++import com.android.keyguard.KeyguardUpdateMonitorCallback
++import com.android.systemui.CoreStartable
++import com.android.systemui.dagger.qualifiers.Main
++import com.android.systemui.keyguard.ScreenLifecycle
++import com.android.systemui.keyguard.WakefulnessLifecycle
++import com.android.systemui.plugins.statusbar.StatusBarStateController
++import com.android.systemui.res.R
++import com.android.systemui.scene.ui.view.WindowRootView
++import com.android.systemui.settings.UserTracker
++import com.android.systemui.statusbar.StatusBarState
++import com.android.systemui.statusbar.policy.KeyguardStateController
++import dagger.Lazy
++import java.io.PrintWriter
++import java.util.concurrent.Executor
++import javax.inject.Inject
++import lineageos.providers.LineageSettings
++import org.lineageos.platform.internal.R as LineageR
++
++/** Observes proximity during a wake session and protects the visible lock screen. */
++@Suppress("DEPRECATION") // Use the same wake and screen callbacks as the keyguard service.
++class PocketModeController
++@Inject
++constructor(
++    private val context: Context,
++    private val sensorManager: SensorManager,
++    private val wakefulness: WakefulnessLifecycle,
++    private val screen: ScreenLifecycle,
++    private val keyguard: KeyguardStateController,
++    private val keyguardMonitor: KeyguardUpdateMonitor,
++    private val statusBar: StatusBarStateController,
++    private val users: UserTracker,
++    private val windowRoot: Lazy<WindowRootView>,
++    private val emergencyButtonFactory: Lazy<EmergencyButtonController.Factory>,
++    @Main private val handler: Handler,
++    @Main private val executor: Executor,
++) : CoreStartable {
++    private var proximitySensor: Sensor? = null
++    private var listener: SensorEventListener? = null
++    private val wakeProximity = PocketModeWakeProximity(sensorManager, handler, ::update)
++
++    private var settingEnabled = false
++    private var userSwitching = false
++    private var callActive = false
++    private var bouncerShowing = false
++    private var bypassed = false
++    private var near = false
++    private var overlayShowing = false
++    private var lastWakeState: String? = null
++    private var lastScreenOnState: String? = null
++    private var lastRegistrationSucceeded: Boolean? = null
++    private var readingCount = 0
++    private var firstReading: Float? = null
++    private var lastReading: Float? = null
++    private var overlayShowCount = 0
++
++    private val overlay by lazy {
++        val root = windowRoot.get()
++        LayoutInflater.from(root.context).inflate(R.layout.pocket_mode_overlay, root, false).also {
++            val emergencyButton = it.requireViewById<EmergencyButton>(R.id.pocket_mode_emergency)
++            // In this overlay an accidental long press must not place an emergency call.
++            emergencyButton.setOnLongClickListener(null)
++            emergencyButton.isLongClickable = false
++            emergencyButtonFactory.get().create(emergencyButton).init()
++        }
++    }
++
++    private val settingObserver =
++        object : ContentObserver(handler) {
++            override fun onChange(selfChange: Boolean) = readSetting()
++        }
++
++    private val userCallback =
++        object : UserTracker.Callback {
++            override fun onBeforeUserSwitching(newUser: Int) {
++                userSwitching = true
++                wakeProximity.clear()
++                bypassed = false
++                update()
++            }
++
++            override fun onUserChanged(newUser: Int, userContext: Context) {
++                userSwitching = false
++                readSetting()
++            }
++        }
++
++    private val keyguardCallback =
++        object : KeyguardUpdateMonitorCallback() {
++            override fun onKeyguardBouncerStateChanged(bouncerIsOrWillBeShowing: Boolean) {
++                bouncerShowing = bouncerIsOrWillBeShowing
++                update()
++            }
++
++            override fun onPhoneStateChanged(phoneState: Int) {
++                callActive = phoneState != TelephonyManager.CALL_STATE_IDLE
++                update()
++            }
++
++            override fun onEmergencyCallAction() = bypass()
++        }
++
++    override fun start() {
++        if (!context.resources.getBoolean(LineageR.bool.config_pocketModeAvailable)) return
++
++        proximitySensor =
++            sequenceOf(true, false)
++                .map { sensorManager.getDefaultSensor(Sensor.TYPE_PROXIMITY, it) }
++                .filterNotNull()
++                .firstOrNull { it.maximumRange.isFinite() && it.maximumRange > 0f } ?: return
++        val resources = context.resources
++        wakeProximity.initialize(
++            resources.getString(R.string.config_pocketModeWakeSensorType),
++            resources.getInteger(R.integer.config_pocketModeWakeSensorValueIndex),
++            resources.getInteger(R.integer.config_pocketModeWakeSensorNearThreshold),
++        )
++
++        wakefulness.addObserver(
++            object : WakefulnessLifecycle.Observer {
++                override fun onStartedWakingUp() {
++                    bypassed = false
++                    if (settingEnabled && !userSwitching) {
++                        wakeProximity.beginWake(wakefulness.lastWakeTime)
++                    }
++                    lastScreenOnState = null
++                    lastRegistrationSucceeded = null
++                    readingCount = 0
++                    firstReading = null
++                    lastReading = null
++                    overlayShowCount = 0
++                    update()
++                    lastWakeState = stateForDump()
++                }
++
++                override fun onFinishedWakingUp() = update()
++
++                override fun onStartedGoingToSleep() = update()
++            }
++        )
++        screen.addObserver(
++            object : ScreenLifecycle.Observer {
++                override fun onScreenTurningOn() = update()
++
++                override fun onScreenTurnedOn() {
++                    update()
++                    lastScreenOnState = stateForDump()
++                }
++
++                override fun onScreenTurningOff() = update()
++
++                override fun onScreenTurnedOff() = update()
++            }
++        )
++        keyguard.addCallback(
++            object : KeyguardStateController.Callback {
++                override fun onKeyguardShowingChanged() = update()
++
++                override fun onPrimaryBouncerShowingChanged() = update()
++
++                override fun onKeyguardGoingAwayChanged() = update()
++            }
++        )
++        statusBar.addCallback(
++            object : StatusBarStateController.StateListener {
++                override fun onStateChanged(newState: Int) = update()
++
++                override fun onDozingChanged(isDozing: Boolean) = update()
++            }
++        )
++        keyguardMonitor.registerCallback(keyguardCallback)
++        users.addCallback(userCallback, executor)
++        context.contentResolver.registerContentObserver(
++            LineageSettings.System.getUriFor(LineageSettings.System.POCKET_MODE_ENABLED),
++            false,
++            settingObserver,
++            UserHandle.USER_ALL,
++        )
++        readSetting()
++    }
++
++    private fun readSetting() {
++        settingEnabled =
++            LineageSettings.System.getIntForUser(
++                context.contentResolver,
++                LineageSettings.System.POCKET_MODE_ENABLED,
++                0,
++                users.userId,
++            ) == 1
++        if (!settingEnabled) wakeProximity.clear()
++        update()
++    }
++
++    private fun bypass() {
++        if (!overlayShowing) return
++        bypassed = true
++        update()
++    }
++
++    private fun update() {
++        val waking = wakefulness.wakefulness == WakefulnessLifecycle.WAKEFULNESS_WAKING
++        val awake = wakefulness.wakefulness == WakefulnessLifecycle.WAKEFULNESS_AWAKE
++        val screenState = screen.screenState
++        val screenOn = screenState == ScreenLifecycle.SCREEN_ON
++        val screenTurningOn = screenState == ScreenLifecycle.SCREEN_TURNING_ON
++        val canListen =
++            settingEnabled &&
++                !userSwitching &&
++                !bypassed &&
++                !callActive &&
++                keyguard.isVisible &&
++                !keyguard.isKeyguardGoingAway &&
++                !bouncerShowing &&
++                !keyguard.isPrimaryBouncerShowing &&
++                screenState != ScreenLifecycle.SCREEN_TURNING_OFF &&
++                (waking || (awake && (screenOn || screenTurningOn))) &&
++                (waking || !statusBar.isDozing)
++
++        if (canListen) {
++            startListening()
++            wakeProximity.start()
++        } else {
++            wakeProximity.stop()
++            stopListening()
++        }
++        setOverlayVisible(
++            canListen &&
++                (near || wakeProximity.isNear) &&
++                screenOn &&
++                !statusBar.isDozing &&
++                statusBar.state == StatusBarState.KEYGUARD
++        )
++    }
++
++    private fun startListening() {
++        if (listener != null) return
++        val sensor = proximitySensor ?: return
++        val session =
++            object : SensorEventListener {
++                override fun onSensorChanged(event: SensorEvent) {
++                    if (listener !== this) return
++                    val value = event.values.firstOrNull()
++                    if (readingCount++ == 0) firstReading = value
++                    lastReading = value
++                    near =
++                        value != null &&
++                            value.isFinite() &&
++                            value >= 0f &&
++                            value < sensor.maximumRange
++                    update()
++                }
++
++                override fun onAccuracyChanged(sensor: Sensor, accuracy: Int) = Unit
++            }
++        val registered =
++            sensorManager.registerListener(
++                session,
++                sensor,
++                SensorManager.SENSOR_DELAY_NORMAL,
++                handler,
++            )
++        lastRegistrationSucceeded = registered
++        if (registered) listener = session
++    }
++
++    private fun stopListening() {
++        listener?.let { sensorManager.unregisterListener(it) }
++        listener = null
++        near = false
++    }
++
++    private fun setOverlayVisible(visible: Boolean) {
++        if (overlayShowing == visible) return
++        overlayShowing = visible
++        if (visible) overlayShowCount++
++        windowRoot.get().setPocketModeOverlay(if (visible) overlay else null, ::bypass)
++    }
++
++    override fun dump(pw: PrintWriter, args: Array<out String>) {
++        val sensor = proximitySensor
++        pw.println(
++            "sensor=${sensor?.name} wakeUpSensor=${sensor?.isWakeUpSensor} maxRange=${sensor?.maximumRange}"
++        )
++        pw.println("currentState=${stateForDump()}")
++        pw.println("lastWakeState=$lastWakeState")
++        pw.println("lastScreenOnState=$lastScreenOnState")
++        pw.println("lastRegistrationSucceeded=$lastRegistrationSucceeded")
++        pw.println("readingCount=$readingCount firstReading=$firstReading lastReading=$lastReading")
++        pw.println("near=$near overlayShowing=$overlayShowing overlayShowCount=$overlayShowCount")
++        wakeProximity.dump(pw)
++    }
++
++    private fun stateForDump(): String =
++        "enabled=$settingEnabled listening=${listener != null} bypassed=$bypassed " +
++            "userSwitching=$userSwitching callActive=$callActive " +
++            "keyguardVisible=${keyguard.isVisible} goingAway=${keyguard.isKeyguardGoingAway} " +
++            "bouncer=${bouncerShowing || keyguard.isPrimaryBouncerShowing} " +
++            "wakefulness=${wakefulness.wakefulness} screen=${screen.screenState} " +
++            "dozing=${statusBar.isDozing} statusBarState=${statusBar.state}"
++}
+diff --git a/packages/SystemUI/src/com/android/systemui/lineage/pocket/PocketModeIllustration.kt b/packages/SystemUI/src/com/android/systemui/lineage/pocket/PocketModeIllustration.kt
+new file mode 100644
+index 000000000..0d11e2aab
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/lineage/pocket/PocketModeIllustration.kt
+@@ -0,0 +1,73 @@
++/*
++ * SPDX-FileCopyrightText: 2026 Neko LineageOS
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package com.android.systemui.lineage.pocket
++
++import android.animation.ValueAnimator
++import android.content.Context
++import android.graphics.Canvas
++import android.graphics.Color
++import android.graphics.Paint
++import android.util.AttributeSet
++import android.view.View
++import android.view.animation.AccelerateDecelerateInterpolator
++import com.android.systemui.res.R
++import kotlin.math.min
++
++/** Draws the camera highlight in the same coordinate space as the supplied phone artwork. */
++class PocketModeIllustration(context: Context, attrs: AttributeSet) : View(context, attrs) {
++    private val phone = requireNotNull(context.getDrawable(R.drawable.pocket_mode_phone))
++    private val highlight =
++        Paint(Paint.ANTI_ALIAS_FLAG).apply {
++            color = Color.rgb(255, 162, 162)
++            alpha = 112
++        }
++    private var animator: ValueAnimator? = null
++
++    override fun onAttachedToWindow() {
++        super.onAttachedToWindow()
++        if (!ValueAnimator.areAnimatorsEnabled()) return
++
++        animator =
++            ValueAnimator.ofInt(32, 132).apply {
++                duration = 333L
++                repeatCount = ValueAnimator.INFINITE
++                repeatMode = ValueAnimator.REVERSE
++                interpolator = AccelerateDecelerateInterpolator()
++                addUpdateListener {
++                    highlight.alpha = it.animatedValue as Int
++                    invalidate()
++                }
++                start()
++            }
++    }
++
++    override fun onDetachedFromWindow() {
++        animator?.cancel()
++        animator = null
++        highlight.alpha = 112
++        super.onDetachedFromWindow()
++    }
++
++    override fun onDraw(canvas: Canvas) {
++        super.onDraw(canvas)
++        val scale = min(width / (PHONE_WIDTH + 2 * OVERHANG), height / PHONE_HEIGHT)
++        if (scale <= 0f) return
++
++        val saved = canvas.save()
++        canvas.translate((width - PHONE_WIDTH * scale) / 2, (height - PHONE_HEIGHT * scale) / 2)
++        canvas.scale(scale, scale)
++        phone.setBounds(0, 0, PHONE_WIDTH.toInt(), PHONE_HEIGHT.toInt())
++        phone.draw(canvas)
++        canvas.drawRoundRect(-OVERHANG, 45f, PHONE_WIDTH + OVERHANG, 154f, 54f, 54f, highlight)
++        canvas.restoreToCount(saved)
++    }
++
++    private companion object {
++        const val PHONE_WIDTH = 1163f
++        const val PHONE_HEIGHT = 2492f
++        const val OVERHANG = 36f
++    }
++}
+diff --git a/packages/SystemUI/src/com/android/systemui/lineage/pocket/PocketModeWakeProximity.kt b/packages/SystemUI/src/com/android/systemui/lineage/pocket/PocketModeWakeProximity.kt
+new file mode 100644
+index 000000000..c05ab1d05
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/lineage/pocket/PocketModeWakeProximity.kt
+@@ -0,0 +1,152 @@
++/*
++ * SPDX-FileCopyrightText: 2026 Neko LineageOS
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package com.android.systemui.lineage.pocket
++
++import android.hardware.Sensor
++import android.hardware.SensorEvent
++import android.hardware.SensorEventListener
++import android.hardware.SensorManager
++import android.os.Handler
++import android.os.SystemClock
++import java.io.PrintWriter
++
++/** Detects an obstruction already present when the lock screen wakes. */
++internal class PocketModeWakeProximity(
++    private val sensorManager: SensorManager,
++    private val handler: Handler,
++    private val onNearChanged: () -> Unit,
++) {
++    private enum class State {
++        WAITING,
++        SAMPLING,
++        NEAR,
++        CLEAR,
++        TIMED_OUT,
++        SIGNAL_LOST,
++        REGISTRATION_FAILED,
++        STOPPED,
++    }
++
++    private data class Wake(
++        val deadlineMs: Long,
++        val state: State = State.WAITING,
++        val firstReading: Float? = null,
++        val lastReading: Float? = null,
++    )
++
++    private var sensor: Sensor? = null
++    private var valueIndex = -1
++    private var nearThreshold = -1
++    private var listener: SensorEventListener? = null
++    private val timeout = Runnable {
++        val wasNear = isNear
++        finish(if (wasNear) State.SIGNAL_LOST else State.TIMED_OUT)
++        if (wasNear) onNearChanged()
++    }
++
++    @Volatile private var wake: Wake? = null
++
++    val isNear: Boolean
++        get() = wake?.state == State.NEAR
++
++    fun initialize(sensorType: String, valueIndex: Int, nearThreshold: Int) {
++        if (sensorType.isBlank() || valueIndex < 0 || nearThreshold <= 0) return
++        this.valueIndex = valueIndex
++        this.nearThreshold = nearThreshold
++        sensor =
++            sensorManager.getSensorList(Sensor.TYPE_ALL).firstOrNull {
++                it.stringType == sensorType && !it.isWakeUpSensor
++            }
++    }
++
++    fun beginWake(uptimeMs: Long) {
++        clear()
++        if (sensor != null) wake = Wake(uptimeMs + FIRST_SAMPLE_TIMEOUT_MS)
++    }
++
++    fun start() {
++        val proximity = sensor ?: return
++        val current = wake ?: return
++        if (current.state != State.WAITING) return
++        if (SystemClock.uptimeMillis() >= current.deadlineMs) {
++            finish(State.TIMED_OUT)
++            return
++        }
++
++        val registeredAtNs = SystemClock.elapsedRealtimeNanos()
++        val session =
++            object : SensorEventListener {
++                override fun onSensorChanged(event: SensorEvent) {
++                    if (listener !== this || event.timestamp < registeredAtNs) return
++                    val value = event.values.getOrNull(valueIndex) ?: return
++                    if (!value.isFinite() || value < 0f) return
++                    handleReading(value)
++                }
++
++                override fun onAccuracyChanged(sensor: Sensor, accuracy: Int) = Unit
++            }
++        if (sensorManager.registerListener(session, proximity, SAMPLE_PERIOD_US, handler)) {
++            listener = session
++            wake = current.copy(state = State.SAMPLING)
++            handler.postAtTime(timeout, current.deadlineMs)
++        } else {
++            finish(State.REGISTRATION_FAILED)
++        }
++    }
++
++    private fun handleReading(value: Float) {
++        val current = wake ?: return
++        val wasNear = current.state == State.NEAR
++        if (!wasNear && SystemClock.uptimeMillis() >= current.deadlineMs) {
++            finish(State.TIMED_OUT)
++            return
++        }
++
++        val reading =
++            current.copy(firstReading = current.firstReading ?: value, lastReading = value)
++        if (value >= nearThreshold) {
++            wake = reading.copy(state = State.NEAR)
++            // The factory channel reports continuously. Release protection if its stream stalls.
++            handler.removeCallbacks(timeout)
++            handler.postDelayed(timeout, SIGNAL_LOSS_TIMEOUT_MS)
++        } else {
++            finish(State.CLEAR, reading)
++        }
++        if (wasNear != isNear) onNearChanged()
++    }
++
++    fun stop() {
++        if (listener != null) finish(State.STOPPED)
++    }
++
++    fun clear() {
++        stop()
++        wake = null
++    }
++
++    private fun finish(state: State, current: Wake? = wake) {
++        handler.removeCallbacks(timeout)
++        listener?.let { sensorManager.unregisterListener(it) }
++        listener = null
++        wake = current?.copy(state = state)
++    }
++
++    fun dump(pw: PrintWriter) {
++        val current = wake
++        pw.println(
++            "factoryProximitySensor=${sensor?.name} valueIndex=$valueIndex threshold=$nearThreshold " +
++                "factoryProximityState=${current?.state?.name?.lowercase()} " +
++                "factoryProximityFirstReading=${current?.firstReading} " +
++                "factoryProximityLastReading=${current?.lastReading}"
++        )
++    }
++
++    private companion object {
++        const val SAMPLE_PERIOD_US = 20_000
++        const val FIRST_SAMPLE_TIMEOUT_MS = 800L
++        const val SIGNAL_LOSS_TIMEOUT_MS = 1_000L
++    }
++}
+diff --git a/packages/SystemUI/src/com/android/systemui/scene/ui/view/SceneWindowRootView.kt b/packages/SystemUI/src/com/android/systemui/scene/ui/view/SceneWindowRootView.kt
+index 7ead640bd..18b006fae 100644
+--- a/packages/SystemUI/src/com/android/systemui/scene/ui/view/SceneWindowRootView.kt
++++ b/packages/SystemUI/src/com/android/systemui/scene/ui/view/SceneWindowRootView.kt
+@@ -69,6 +69,7 @@ class SceneWindowRootView(context: Context, attrs: AttributeSet?) : WindowRootVi
+     }
+ 
+     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
++        if (dispatchPocketModeTouch(ev)) return true
+         motionEventHandler?.onMotionEvent(ev)
+         return super.dispatchTouchEvent(ev).also {
+             TouchLogger.logDispatchTouch(TAG, ev, it)
+diff --git a/packages/SystemUI/src/com/android/systemui/scene/ui/view/WindowRootView.kt b/packages/SystemUI/src/com/android/systemui/scene/ui/view/WindowRootView.kt
+index fe850ff6e..c74819471 100644
+--- a/packages/SystemUI/src/com/android/systemui/scene/ui/view/WindowRootView.kt
++++ b/packages/SystemUI/src/com/android/systemui/scene/ui/view/WindowRootView.kt
+@@ -18,10 +18,12 @@ package com.android.systemui.scene.ui.view
+ 
+ import android.annotation.SuppressLint
+ import android.content.Context
++import android.os.SystemClock
+ import android.util.AttributeSet
+ import android.util.Pair
+ import android.view.DisplayCutout
+ import android.view.KeyEvent
++import android.view.MotionEvent
+ import android.view.View
+ import android.view.WindowInsets
+ import android.widget.FrameLayout
+@@ -39,6 +41,89 @@ open class WindowRootView(context: Context, attrs: AttributeSet?) : FrameLayout(
+     private var previousInsets: WindowInsets? = null
+     private lateinit var windowRootViewKeyEventHandler: WindowRootViewKeyEventHandler
+ 
++    private var pocketModeOverlay: View? = null
++    private var dismissPocketMode: (() -> Unit)? = null
++    private var activeTouchDownTime: Long? = null
++    private var droppingPocketGesture = false
++    private var pocketTouchTarget: View? = null
++    private var pocketVolumeDownTime: Long? = null
++
++    fun setPocketModeOverlay(overlay: View?, onDismiss: () -> Unit) {
++        val previous = pocketModeOverlay
++        if (previous === overlay) return
++        if (previous != null) {
++            pocketTouchTarget = null
++            removeView(previous)
++        }
++        if (overlay != null) {
++            // A gesture that began before protection must be cancelled at its original target.
++            activeTouchDownTime?.let { downTime ->
++                val cancel = MotionEvent.obtain(
++                    downTime,
++                    SystemClock.uptimeMillis(),
++                    MotionEvent.ACTION_CANCEL,
++                    0f,
++                    0f,
++                    0,
++                )
++                try {
++                    dispatchTouchEvent(cancel)
++                } finally {
++                    cancel.recycle()
++                }
++                droppingPocketGesture = true
++            }
++            val params = LayoutParams(
++                FrameLayout.LayoutParams.MATCH_PARENT,
++                FrameLayout.LayoutParams.MATCH_PARENT,
++            )
++            params.ignoreRightInset = true
++            addView(overlay, params)
++        }
++        pocketModeOverlay = overlay
++        dismissPocketMode = if (overlay != null) onDismiss else null
++    }
++
++    /** Route protected touches only to the overlay, including its emergency button. */
++    protected fun dispatchPocketModeTouch(event: MotionEvent): Boolean {
++        val action = event.actionMasked
++        if (action == MotionEvent.ACTION_DOWN) {
++            activeTouchDownTime = event.downTime
++            pocketTouchTarget = pocketModeOverlay
++            droppingPocketGesture = pocketTouchTarget != null
++        }
++        val endsGesture = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL
++        if (endsGesture) activeTouchDownTime = null
++        if (!droppingPocketGesture) return pocketModeOverlay != null
++
++        pocketTouchTarget?.let { target ->
++            val touch = MotionEvent.obtain(event)
++            try {
++                touch.offsetLocation(
++                    (scrollX - target.left).toFloat(),
++                    (scrollY - target.top).toFloat(),
++                )
++                target.dispatchTouchEvent(touch)
++            } finally {
++                touch.recycle()
++            }
++        }
++        if (endsGesture) {
++            pocketTouchTarget = null
++            droppingPocketGesture = false
++        }
++        return true
++    }
++
++    override fun addChildrenForAccessibility(outChildren: ArrayList<View>) {
++        val overlay = pocketModeOverlay
++        if (overlay != null) {
++            outChildren.add(overlay)
++        } else {
++            super.addChildrenForAccessibility(outChildren)
++        }
++    }
++
+     fun setWindowRootViewKeyEventHandler(wrvkeh: WindowRootViewKeyEventHandler) {
+         windowRootViewKeyEventHandler = wrvkeh
+     }
+@@ -139,6 +224,18 @@ open class WindowRootView(context: Context, attrs: AttributeSet?) : FrameLayout(
+     }
+ 
+     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
++        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
++            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
++                pocketVolumeDownTime = if (pocketModeOverlay != null) event.downTime else null
++            }
++            if (pocketVolumeDownTime == event.downTime) {
++                if (event.action == KeyEvent.ACTION_UP) {
++                    pocketVolumeDownTime = null
++                    if (!event.isCanceled) dismissPocketMode?.invoke()
++                }
++                return true
++            }
++        }
+         windowRootViewKeyEventHandler.collectKeyEvent(event)
+ 
+         if (windowRootViewKeyEventHandler.interceptMediaKey(event)) {
+diff --git a/packages/SystemUI/src/com/android/systemui/shade/NotificationShadeWindowView.java b/packages/SystemUI/src/com/android/systemui/shade/NotificationShadeWindowView.java
+index d2d9f8eac..1a15d07d2 100644
+--- a/packages/SystemUI/src/com/android/systemui/shade/NotificationShadeWindowView.java
++++ b/packages/SystemUI/src/com/android/systemui/shade/NotificationShadeWindowView.java
+@@ -110,6 +110,9 @@ public class NotificationShadeWindowView extends WindowRootView {
+ 
+     @Override
+     public boolean dispatchTouchEvent(MotionEvent ev) {
++        if (dispatchPocketModeTouch(ev)) {
++            return true;
++        }
+         Boolean result = mInteractionEventHandler.handleDispatchTouchEvent(ev);
+ 
+         result = result != null ? result : super.dispatchTouchEvent(ev);
+-- 
+2.43.0
+

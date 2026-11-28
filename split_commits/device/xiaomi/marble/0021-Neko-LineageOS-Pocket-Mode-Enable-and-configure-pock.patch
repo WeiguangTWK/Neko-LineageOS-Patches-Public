@@ -1,0 +1,45 @@
+From f3f50368ae22b0e71869be879a19314dfeca6915 Mon Sep 17 00:00:00 2001
+From: WeiguangTWK <weiguangtwk@outlook.com>
+Date: Wed, 25 Nov 2026 19:07:34 +0800
+Subject: [PATCH] Neko LineageOS: [Pocket Mode] Enable and configure pocket
+ mode on marble
+
+Enable the Settings entry through the Lineage platform overlay.
+Configure the SystemUI wake sensor to use the TCS3701 factory
+proximity stream, its compensated reading at index 1, and a near
+threshold of 500.
+
+Change-Id: I093bcd75b5282fb3b4d621a4232b516108ede0a6
+---
+ overlay/Lineage/res/values/config.xml  | 1 +
+ overlay/SystemUI/res/values/config.xml | 5 +++++
+ 2 files changed, 6 insertions(+)
+
+diff --git a/overlay/Lineage/res/values/config.xml b/overlay/Lineage/res/values/config.xml
+index 4907a18..bc33752 100644
+--- a/overlay/Lineage/res/values/config.xml
++++ b/overlay/Lineage/res/values/config.xml
+@@ -5,5 +5,6 @@
+ -->
+ <resources>
+     <bool name="config_persistentManualHbmAvailable">true</bool>
++    <bool name="config_pocketModeAvailable">true</bool>
+     <bool name="config_performanceModeAvailable">true</bool>
+ </resources>
+diff --git a/overlay/SystemUI/res/values/config.xml b/overlay/SystemUI/res/values/config.xml
+index a831fbb..5003101 100644
+--- a/overlay/SystemUI/res/values/config.xml
++++ b/overlay/SystemUI/res/values/config.xml
+@@ -6,4 +6,9 @@
+ <resources>
+     <bool name="config_enableStatusBarScreenOnBurnInProtection">true</bool>
+     <bool name="config_enableNavHandleScreenOnBurnInProtection">true</bool>
++
++    <!-- TCS3701 factory proximity reports the compensated reading in values[1]. -->
++    <string name="config_pocketModeWakeSensorType" translatable="false">xiaomi.sensor.proxmity.factory</string>
++    <integer name="config_pocketModeWakeSensorValueIndex">1</integer>
++    <integer name="config_pocketModeWakeSensorNearThreshold">500</integer>
+ </resources>
+-- 
+2.43.0
+

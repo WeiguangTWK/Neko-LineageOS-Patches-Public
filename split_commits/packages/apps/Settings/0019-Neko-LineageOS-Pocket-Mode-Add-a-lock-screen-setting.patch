@@ -1,0 +1,96 @@
+From b391c6bf8cada46614097cec6bc2455a6513546d Mon Sep 17 00:00:00 2001
+From: WeiguangTWK <weiguangtwk@outlook.com>
+Date: Wed, 25 Nov 2026 19:03:01 +0800
+Subject: [PATCH] Neko LineageOS: [Pocket Mode] Add a lock screen settings
+ switch
+
+Add a confirmation switch under Display that saves the preference per
+user and defaults to off. Show it only when the device enables pocket
+mode and exposes a usable standard proximity sensor.
+
+To enable it:
+In overlay/Lineage/res/values/config.xml
+<bool name="config_pocketModeAvailable">true</bool>
+
+In overlay/SystemUI/res/values/config.xml (for marble, example only)
+<!-- TCS3701 factory proximity reports the compensated reading in values[1]. -->
+    <string name="config_pocketModeWakeSensorType" translatable="false">xiaomi.sensor.proxmity.factory</string>
+    <integer name="config_pocketModeWakeSensorValueIndex">1</integer>
+    <integer name="config_pocketModeWakeSensorNearThreshold">500</integer>
+
+Change-Id: I19cab7dc0cf0bc91d924e23252907bf48ddae42d
+---
+ res/xml/display_settings.xml                  | 10 +++++
+ .../PocketModePreferenceController.java       | 39 +++++++++++++++++++
+ 2 files changed, 49 insertions(+)
+ create mode 100644 src/com/android/settings/display/PocketModePreferenceController.java
+
+diff --git a/res/xml/display_settings.xml b/res/xml/display_settings.xml
+index daf8d21..486558b 100644
+--- a/res/xml/display_settings.xml
++++ b/res/xml/display_settings.xml
+@@ -263,6 +263,16 @@
+             android:defaultValue="@*lineageos.platform:bool/config_proximityCheckOnWakeEnabledByDefault"
+             settings:requiresConfig="@*lineageos.platform:bool/config_proximityCheckOnWake" />
+ 
++        <lineageos.preference.LineageSystemSettingConfirmSwitchPreference
++            android:key="pocket_mode_enabled"
++            android:title="@*lineageos.platform:string/pocket_mode_title"
++            android:summary="@*lineageos.platform:string/pocket_mode_summary"
++            android:defaultValue="false"
++            settings:confirmationDialogTitle="@*lineageos.platform:string/pocket_mode_dialog_title"
++            settings:confirmationDialogMessage="@*lineageos.platform:string/pocket_mode_dialog_message"
++            settings:requiresConfig="@*lineageos.platform:bool/config_pocketModeAvailable"
++            settings:controller="com.android.settings.display.PocketModePreferenceController" />
++
+         <!-- Double tap to sleep -->
+         <lineageos.preference.LineageSystemSettingSwitchPreference
+             android:key="double_tap_sleep_gesture"
+diff --git a/src/com/android/settings/display/PocketModePreferenceController.java b/src/com/android/settings/display/PocketModePreferenceController.java
+new file mode 100644
+index 0000000..68bf31d
+--- /dev/null
++++ b/src/com/android/settings/display/PocketModePreferenceController.java
+@@ -0,0 +1,39 @@
++/*
++ * SPDX-FileCopyrightText: 2026 Neko LineageOS
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package com.android.settings.display;
++
++import android.content.Context;
++import android.hardware.Sensor;
++import android.hardware.SensorManager;
++
++import com.android.settings.core.BasePreferenceController;
++
++import org.lineageos.platform.internal.R;
++
++public class PocketModePreferenceController extends BasePreferenceController {
++
++    public PocketModePreferenceController(Context context, String preferenceKey) {
++        super(context, preferenceKey);
++    }
++
++    @Override
++    public int getAvailabilityStatus() {
++        if (!mContext.getResources().getBoolean(R.bool.config_pocketModeAvailable)) {
++            return UNSUPPORTED_ON_DEVICE;
++        }
++        final SensorManager sensors = mContext.getSystemService(SensorManager.class);
++        final Sensor wakeup = sensors == null ? null
++                : sensors.getDefaultSensor(Sensor.TYPE_PROXIMITY, true);
++        final Sensor nonWakeup = sensors == null ? null
++                : sensors.getDefaultSensor(Sensor.TYPE_PROXIMITY, false);
++        return isUsable(wakeup) || isUsable(nonWakeup) ? AVAILABLE : UNSUPPORTED_ON_DEVICE;
++    }
++
++    private static boolean isUsable(Sensor sensor) {
++        return sensor != null && Float.isFinite(sensor.getMaximumRange())
++                && sensor.getMaximumRange() > 0;
++    }
++}
+-- 
+2.43.0
+
